@@ -102,14 +102,91 @@ export function metaOf(item: ExperienceItem): string[] {
 }
 
 /**
- * 这一行现在是不是要显示输入框（写新做法 / 改已有做法）。
- *
- * 口径（**不是判据**，只影响「输入框画不画」）：
- *   · 没有做法、还没被驳回 → 批准前必须先写一句；
- *   · 人点开了「改做法」→ 无论有没有做法都给输入框。
+ * 这一行要不要画做法输入框（**不是判据**，只影响「输入框画不画」）。
+ * 口径：没有做法且还没结束 → 批准前必须先写一句；人点开「改做法」→ 无论有没有都给。
  */
 export function needsDraftInput(item: ExperienceItem, editing: boolean): boolean {
   if (item.status === 'rejected' || item.status === 'deprecated') return false
   if (editing) return true
   return item.status !== 'verified' && !item.recommendedAction
+}
+
+/**
+ * 这一行**能做什么动作**（第二阶段验收第 7 条：管理动作服从分流结论）。
+ *
+ * ★ 判据只在这里一处，组件只读结果 —— 以前是 `needsDraftInput` 一个布尔管到底，
+ *   于是「自动验证中」的条目也画着「批准」，用户点上去要么被拒、要么误批一条
+ *   系统本来会自己验的东西。
+ *
+ * 五类的动作面：
+ *   needs_user   批准 / 驳回（真正要人拍板，这是**唯一**给主动作的档）
+ *   auto_verify  **不给批准** —— 系统正在验，普通人插不上手；只给「查看」
+ *   observe_only 查看 / 归档（没验证器、只是观察，批准了也注入不进去）
+ *   duplicate    跳到代表经验（同根因已有一条，别在重复项上做决定）
+ *   stale        进历史（超窗了，不再等验证）
+ *
+ * ⚠️ **不提供「全部批准」**：那是让用户批量把未验证候选注入提示，等于绕过
+ *   整条独立验证链。这里连入口都不给。
+ */
+export type RowAction =
+  'approve' | 'reject' | 'amend' | 'restore' | 'archive' | 'goto_lead' | 'none'
+
+export interface RowActions {
+  /** 主动作（一个，最多） */
+  primary: RowAction
+  /** 次要动作 */
+  secondary: RowAction[]
+  /** 这一档要不要画做法输入框 */
+  draft: boolean
+  /** 一句话说清为什么是这样（给普通用户看） */
+  hint: string
+}
+
+export function actionsOf(item: ExperienceItem, editing: boolean): RowActions {
+  const cls = item.triage?.cls ?? ''
+  const closed = item.status === 'rejected' || item.status === 'deprecated'
+  if (closed) return { primary: 'none', secondary: [], draft: false, hint: '已结束，只能查看' }
+
+  /* 已生效的：能改做法（只换那句话，不动状态） */
+  if (item.status === 'verified') {
+    return { primary: 'amend', secondary: [], draft: editing, hint: '正在生效，可以改它对外的说法' }
+  }
+  if (item.status === 'suspended') {
+    return {
+      primary: 'restore',
+      secondary: ['reject'],
+      draft: false,
+      hint: '被反例打停了，可以恢复',
+    }
+  }
+
+  if (cls === 'needs_user') {
+    return {
+      primary: 'approve',
+      secondary: ['reject'],
+      draft: needsDraftInput(item, editing),
+      hint: '需要你决定：批准后它会进提示',
+    }
+  }
+  if (cls === 'auto_verify') {
+    return { primary: 'none', secondary: [], draft: false, hint: '系统正在自己验证，不用你处理' }
+  }
+  if (cls === 'duplicate') {
+    return {
+      primary: 'goto_lead',
+      secondary: [],
+      draft: false,
+      hint: `同一根因已有记录（${item.triage?.lead ? '上方那条' : '组代表'}），看那条即可`,
+    }
+  }
+  if (cls === 'stale') {
+    return { primary: 'archive', secondary: [], draft: false, hint: '已过验证窗口，可以归档留档' }
+  }
+  /* observe_only 及缺分类的 */
+  return {
+    primary: 'archive',
+    secondary: [],
+    draft: false,
+    hint: '只是观察记录 —— 批准了也注入不进去，先留着看或归档',
+  }
 }

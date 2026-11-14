@@ -1,8 +1,8 @@
-import { CheckCircle2, Pencil, ShieldCheck, Trash2 } from 'lucide-react'
+import { CheckCircle2, ChevronRight, Pencil, ShieldCheck, Trash2 } from 'lucide-react'
 import type { ExperienceItem } from '@/types/experience'
 import { Button } from '@/components/ui/Button'
 import { colorOf } from '@/lib/statusLanguage'
-import { STATUS_COLOR, metaOf, needsDraftInput } from '@/lib/experienceDisplay'
+import { STATUS_COLOR, actionsOf, metaOf } from '@/lib/experienceDisplay'
 
 /* ══════════════════════════════════════════════════════════════
    经验列表里的一条（含逐条动作）
@@ -33,7 +33,7 @@ export interface ExperienceRowProps {
   /** 这一条是否正在「改做法」 */
   editing: boolean
   onStartEdit: () => void
-  onAct: (action: 'approve' | 'reject' | 'restore' | 'amend') => void
+  onAct: (action: 'approve' | 'reject' | 'restore' | 'amend' | 'goto_lead') => void
 }
 
 export function ExperienceRow({
@@ -44,8 +44,8 @@ export function ExperienceRow({
   onStartEdit,
   onAct,
 }: ExperienceRowProps): React.ReactElement {
-  /* 已驳回 / 已弃用的条目不再提供「改做法」和「驳回」—— 驳回是终点 */
-  const closed = item.status === 'rejected' || item.status === 'deprecated'
+  /* 动作面由**分流结论**决定（判据在 experienceDisplay.actionsOf 一处） */
+  const actions = actionsOf(item, editing)
 
   return (
     <li
@@ -53,6 +53,7 @@ export function ExperienceRow({
       data-experience-id={item.id}
       data-experience-status={item.status}
       data-experience-category={item.category}
+      data-experience-triage={item.triage?.cls || undefined}
     >
       {/* ── 上半：这条经验说了什么（只读） ── */}
       <div className="max-w-[70ch]">
@@ -93,7 +94,8 @@ export function ExperienceRow({
        * 没有系统做法时批准必须先写一句；点了「改做法」也复用这个输入框。
        * 放在按钮**上面**：先填再点，顺序和操作直觉一致。
        */}
-      {needsDraftInput(item, editing) ? (
+      {/* 输入框只在**这一档需要写做法**时出现（口径在 experienceDisplay.actionsOf） */}
+      {actions.draft ? (
         <input
           value={draft ?? (editing ? item.recommendedAction : '')}
           onChange={(e) => onDraftChange(e.target.value)}
@@ -117,7 +119,8 @@ export function ExperienceRow({
         </p>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {item.status === 'candidate' ? (
+          {/* 主动作 —— 由分流结论决定（第二阶段：自动验证中不给批准） */}
+          {actions.primary === 'approve' ? (
             <Button
               variant="secondary"
               size="sm"
@@ -128,8 +131,7 @@ export function ExperienceRow({
               批准
             </Button>
           ) : null}
-
-          {item.status === 'suspended' ? (
+          {actions.primary === 'restore' ? (
             <Button
               variant="secondary"
               size="sm"
@@ -140,8 +142,7 @@ export function ExperienceRow({
               恢复
             </Button>
           ) : null}
-
-          {item.recommendedAction && !closed ? (
+          {actions.primary === 'amend' ? (
             editing ? (
               <Button
                 variant="secondary"
@@ -164,8 +165,31 @@ export function ExperienceRow({
               </Button>
             )
           ) : null}
+          {actions.primary === 'archive' ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Trash2 size={12} />}
+              onClick={() => onAct('reject')}
+              aria-label="归档这条经验"
+            >
+              归档
+            </Button>
+          ) : null}
+          {actions.primary === 'goto_lead' ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<ChevronRight size={12} />}
+              onClick={() => onAct('goto_lead')}
+              aria-label="查看同一根因的那一条"
+            >
+              看那一条
+            </Button>
+          ) : null}
 
-          {!closed ? (
+          {/* 次要动作：驳回（needs_user / suspended 才有） */}
+          {actions.secondary.includes('reject') ? (
             <Button
               variant="ghost"
               size="sm"

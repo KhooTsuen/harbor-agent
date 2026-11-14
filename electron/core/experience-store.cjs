@@ -20,6 +20,7 @@ const file = require('./experience-store-file.cjs')
 const write = require('./experience-store-write.cjs')
 const approve = require('./experience-approve.cjs')
 const triage = require('./experience-triage.cjs')
+const archive = require('./experience-archive.cjs')
 
 /**
  * 列出经验。`projectId` / `sessionId` 的键在不在，语义与记忆完全一样
@@ -72,10 +73,29 @@ function listForReview(options = {}) {
   return withTriage.map(describeForReview)
 }
 
-/** 分档汇总（含 needsUser —— 角标只认这个数） */
+/**
+ * 分档汇总（含 needsUser —— 角标只认这个数）。
+ *
+ * ★ 「已归档」必须来自**真实归档索引**（第二阶段验收第 6 条）：
+ *   旧实现统计的是活跃库里 `stale + duplicate` 的条数 —— 那是「该归档的」，
+ *   不是「已归档的」。两个数字意义完全不同：一个说「还有多少要处理」，
+ *   一个说「已经出去多少」，混用会让历史入口永远对不上账。
+ *
+ * 这里把 `archive.index()` 的真实计数并进来：`archived` = 归档文件里的总条数。
+ * 活跃库里的 stale/duplicate 另开两个字段，界面要能分开说。
+ */
 function summary() {
   const { summary: view } = triage.triage(list({ projectId: undefined, includeClosed: true }))
-  return view
+  const arch = archive.index({ limit: 0 })
+  return {
+    ...view,
+    /** 归档文件里的真实总条数（历史入口显示它） */
+    archived: arch.total,
+    /** 按归档原因分（可展开看） */
+    archivedByReason: arch.byReason,
+    /** 活跃库里「该归档但还没归档」的：过期 + 重复（与上面是两个数） */
+    pendingArchive: view.archived,
+  }
 }
 
 module.exports = {

@@ -19,6 +19,8 @@ const { writeAtomic, keepCorruptCopy } = require('./safe-write.cjs')
 const redact = require('./redact.cjs')
 const schema = require('./experience-schema.cjs')
 const guard = require('./experience-guard.cjs')
+const meta = require('./experience-meta.cjs')
+const archiver = require('./experience-archive.cjs')
 
 function filePath() {
   return path.join(DIRS.data, 'experiences.json')
@@ -89,7 +91,9 @@ function load() {
     const items = Array.isArray(parsed.items)
       ? parsed.items.filter((item) => item && typeof item.triggerText === 'string')
       : []
-    return { version: 1, items }
+    /* ★ 顶层元数据跟着回来（缺陷：写死 `{version,items}` 会把 migration 读丢，
+       「迁移→新增候选→重启」后必然重迁）。形状白名单见 experience-meta.cjs */
+    return { version: 1, ...meta.metaOf(parsed), items }
   } catch (error) {
     log.error(
       `经验文件解不开（已另存 ${keepCorruptCopy(filePath())}）：${error instanceof Error ? error.message : error}`,
@@ -113,8 +117,9 @@ function persist(data) {
    *   一写盘就被吞掉 —— 迁移标记没了，下一次启动会**再迁一遍**（幂等失效）。
    *   顶层是「文件的属性」，不是某一版写死的样子，写盘不该替调用方决定去留。
    */
-  const { items: _ignored, ...rest } = data ?? {}
-  const body = JSON.stringify({ ...rest, version: rest.version ?? 1, items: kept }, null, 2)
+  const { items: _ignored, version, ...rest } = data ?? {}
+  /* 只留**认识**的元数据（白名单在 experience-meta）—— 拼错的键不该永久留在盘上 */
+  const body = JSON.stringify({ version: version ?? 1, ...meta.metaOf(rest), items: kept }, null, 2)
   writeAtomic(filePath(), body)
   /* 刚写下去的这份就是最新内容：把缓存对齐，省掉下一次 load 的读盘 */
   try {
@@ -134,29 +139,18 @@ function recordMove(item, from, to, why) {
 }
 
 /**
- * 归档：整条写 `experiences-archive.jsonl`（一行一条，追加，不解压不丢字段）。
+ * 归档 —— **实现在 `experience-archive.cjs`**（那边是唯一格式与成功/失败契约）。
  *
- * 为什么不是直接 `rm`：经验库有上限，超出的条目必须**有去处**。直接删掉等于
- * 「用户的数据悄悄消失」，而出处不明的删除正是这个项目反复避免的事
- * （与 `safe-write.keepCorruptCopy` 同一条底线）。
+ * 这里保留一个同形转发，是因为历史调用方（迁移 / 容量淘汰 / 自检）都写着
+ * `file.archive(...)`；但**返回值是同一条契约** `{ ok, file, count, skipped, error }`，
+ * 不再有「失败返回空串」那种吞异常的形状（第二阶段验收要求）。
  *
  * @param {object[]} items 要归档的条目
  * @param {string} reason 归档原因（诊断 / 事后追溯用）
- * @returns {string} 归档文件路径；没写返回空串
+ * @param {string} [batchId] 确定性批次 id（重试不重复追加同一批）
  */
-function archive(items, reason = '') {
-  const list = Array.isArray(items) ? items.filter(Boolean) : []
-  if (list.length === 0) return ''
-  const dest = path.join(DIRS.data, 'experiences-archive.jsonl')
-  const at = Date.now()
-  const lines = list.map((item) => JSON.stringify({ archivedAt: at, reason, item }))
-  try {
-    fs.appendFileSync(dest, `${lines.join('\n')}\n`, 'utf8')
-    return dest
-  } catch (error) {
-    log.warn(`经验归档写入失败（${list.length} 条仍留在库里）：${error?.message ?? error}`)
-    return ''
-  }
+function archive(items, reason = '', batchId = '') {
+  return archiver.archive(items, reason, batchId)
 }
 
 /**
@@ -172,7 +166,8 @@ function archive(items, reason = '') {
  *   2  suspended            —— 被反例打停的（保留价值高于候选）
  *   verified **永不淘汰**（正在生效的建议，清掉就是凭空丢知识）
  *
- * @returns {{ dropped: number, archiveFile: string }}
+ * @returns {{ dropped: number, archiveFile: string, error?: string }}
+ *   `error` 非空 = 归档失败，此时**一条都没删**（宁可超限，不丢数据）
  */
 function trim(data) {
   if (!Array.isArray(data?.items) || data.items.length <= schema.MAX_ITEMS) {
@@ -198,12 +193,13 @@ function trim(data) {
   if (victims.length === 0) return { dropped: 0, archiveFile: '' }
 
   /* 先归档、再移出：归档写不进去就**不删**（宁超上限，不丢数据） */
-  const archiveFile = archive(victims, 'trim-over-capacity')
-  if (!archiveFile) return { dropped: 0, archiveFile: '' }
+  const res = archive(victims, 'trim-over-capacity')
+  if (!res.ok) return { dropped: 0, archiveFile: '', error: res.error }
+  if (res.skipped) return { dropped: 0, archiveFile: '', error: '' }
   const gone = new Set(victims.map((item) => item.id))
   data.items = data.items.filter((item) => !gone.has(item.id))
   log.info(`经验库超上限：已归档并移出 ${victims.length} 条（现状 ${data.items.length} 条）`)
-  return { dropped: victims.length, archiveFile }
+  return { dropped: victims.length, archiveFile: res.file, error: '' }
 }
 
 /** 注入账：记住「这条被注进过提示」—— 反例判定要用它区分「用过才坏」 */

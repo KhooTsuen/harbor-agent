@@ -36,6 +36,7 @@
 const schema = require('./experience-schema.cjs')
 const verifier = require('./experience-verify.cjs')
 const text = require('./experience-text.cjs')
+const identity = require('./experience-identity.cjs')
 
 /** 五类 —— 别在别处写字面量 */
 const CLASS = {
@@ -54,57 +55,30 @@ const CLASSES = Object.values(CLASS)
 const USER_DECISION_CATEGORIES = new Set(['user_correction', 'permission', 'external_blocked'])
 
 /**
- * 临时目录段的起点。目标路径里这段之后的内容每次都不一样（`tmp/x1/out.txt`、
- * `Temp/a8f3.log`），拿它当身份会让同一件事变成几百条。
- *
- * ⚠️ 只在**路径段**上归并，不做字符串模糊匹配 —— 不同项目的同名文件必须仍是两条
- * （那是自检 `195` 的既有断言）。
+ * 临时目录段的起点 —— 判据已搬到 `experience-identity.cjs`（那边与身份键同一处）。
+ * 这里保留一个转发，是为了既有自检与调用点一行都不改。
  */
-const TEMP_AT = /[\\/](?:tmp|temp|\.tmp)[\\/]|[\\/]AppData[\\/]Local[\\/]Temp[\\/]/i
+const TEMP_AT = identity.TEMP_AT
 
-/** 路径 → 归并用的目标形态：统一分隔符、小写、抹掉临时段之后的部分 */
-function normTarget(target) {
-  const raw = String(target ?? '')
-    .replace(/\\/g, '/')
-    .trim()
-    .toLowerCase()
-  if (!raw) return ''
-  const hit = raw.search(TEMP_AT)
-  return hit >= 0 ? `${raw.slice(0, hit)}/<tmp>` : raw
-}
+/** 路径 → 归并用的目标形态（实现在 identity，这里只转发） */
+const normTarget = identity.normTarget
 
 /**
- * 组键：**同一个根因**的判定。**写入去重与视图归并共用这一个函数**
- * （硬约束 9：`candidateKey` 直接调它，别在 store 里再拼一份）。
+ * **聚类键**（界面降噪用）。实现在 `experience-identity.clusterKeyOf` ——
+ * 与 `identityKeyOf`（写入去重/合并用）**同一模块、分别定义**：
  *
- * 有工具 + 有目标时**不吃文本**：那段文本是「整份输出的前 240 字」，文件名、堆栈、
- * 日志前缀一变就换一个键 —— 这正是 643 条候选彼此独立的原因。工具 + 类别 +
- * 原因码 + 目标已足以定义同一件事；文本留给相似度打分（`experience-match`）。
+ *   · 这个键只影响**看**（分组、降噪、排序），绝不据此破坏性合并证据。
+ *   · 破坏性合并一律走 `identityKeyOf`（带结构化错误指纹，更严格）。
  *
- * ★ **没有工具或没有目标时必须退回吃文本**（真实数据踩到）：`user_correction`
- *   这类观察没有 tool、target 也可能相同，三条不同的事全靠文本区分 ——
- *   无条件丢文本会把它们误归成一组，等于把三件事说成一件。
- *
- * 作用域进键：甲项目的 `npm test` 与乙项目的不是一件事（自检 195 的既有断言）。
+ * 第一阶段把两者合成一个键，导致「同一条 npm test 里两个用例失败」被当成
+ * 同一根因合并 —— 那正是第二阶段验收要修的第 3 条。
  *
  * @param {{ scope?: string, projectId?: string, sessionId?: string, tool?: string,
  *           category?: string, reasonCode?: string, target?: string,
  *           text?: string, triggerText?: string }} item
  */
 function groupKeyOf(item) {
-  const scope = String(item?.scope ?? 'global')
-  const scopeKey =
-    scope === 'project'
-      ? `project:${String(item?.projectId ?? '')}`
-      : scope === 'session'
-        ? `session:${String(item?.sessionId ?? '')}`
-        : 'global'
-  const tool = String(item?.tool ?? '')
-  const target = normTarget(item?.target)
-  const parts = [scopeKey, tool, String(item?.category ?? ''), String(item?.reasonCode ?? ''), target]
-  /* 特征不足 → 退回归一化文本（`triggerText` 是落盘字段，`text` 是特征字段） */
-  if (!tool || !target) parts.push(text.normalizeText(String(item?.text ?? item?.triggerText ?? '')))
-  return parts.join('|')
+  return identity.clusterKeyOf(item)
 }
 
 /** 这个工具有没有可信验证器（问 `experience-verify`，不另立一张表） */
@@ -126,9 +100,9 @@ function hasAction(item) {
  * 一条经验属于哪一类。
  *
  * @param {object} item 经验条目
- * @param {{ now?: number, windowMs?: number, duplicateOf?: string, conflicted?: boolean }} [ctx]
+ * @param {{ now?: number, windowMs?: number, duplicateOf?: string, conflictWith?: object[] }} [ctx]
  *   `duplicateOf` 由 `triage()` 填（组内更早那条的 id）。
- *   `conflicted` = 同一组里已经有 `verified`，而这条又是失败观察 —— 需要人判谁对。
+ *   `conflictWith` = 同组里**做法与它互斥**的条目（第二阶段新增；比旧的布尔更准）。
  * @returns {{ cls: string, why: string }}
  */
 function classOf(item, ctx = {}) {
@@ -138,6 +112,22 @@ function classOf(item, ctx = {}) {
    * 条目，它们的去处由状态机与审批决定，这里不重新分类（也不许悄悄改）。
    */
   if (status !== schema.STATUS.CANDIDATE) return { cls: '', why: '' }
+
+  /*
+   * ★ **冲突必须优先于重复**（第二阶段验收第 5 条）：
+   *   旧顺序是先判 duplicate —— 于是「同组里已有一条 verified、而这条候选的
+   *   做法跟它不一样」被归成「普通重复」，用户看到的是「已经有一条了」，
+   *   而真正的问题是**两套互斥做法并存、该用哪一个得人定**。那条待办被彻底藏掉了。
+   */
+  const conflicts = Array.isArray(ctx.conflictWith) ? ctx.conflictWith : []
+  if (conflicts.length > 0) {
+    const one = conflicts[0]
+    const why = identity.conflictOf(item, one) || '与一条已验证的经验做法不一致'
+    return {
+      cls: CLASS.NEEDS_USER,
+      why: `${why}（与 ${String(one?.id ?? '另一条')} 冲突），需要你决定用哪一个`,
+    }
+  }
 
   if (ctx.duplicateOf) {
     return { cls: CLASS.DUPLICATE, why: `同一根因已有一条更早的记录（${ctx.duplicateOf}）` }
@@ -153,16 +143,15 @@ function classOf(item, ctx = {}) {
 
   const category = String(item?.category ?? '')
   const risky = USER_DECISION_CATEGORIES.has(category) || String(item?.risk ?? '') === 'high'
-  if (risky || ctx.conflicted) {
+  if (risky) {
     /*
      * ★ 「涉及用户决定」**不等于**「要麻烦用户」：没有明确做法的，批了也注入不了
      *   （`experience-approve` 会回 needs_action）。那种只观察 —— 这就是「用户只说
      *   一句『不对』不产生待审规则」的落点。
      */
-    if (risky && hasAction(item)) {
+    if (hasAction(item)) {
       return { cls: CLASS.NEEDS_USER, why: '涉及用户偏好或安全边界，系统已有建议做法' }
     }
-    if (ctx.conflicted) return { cls: CLASS.NEEDS_USER, why: '与一条已验证的经验冲突，需要人判断' }
     return { cls: CLASS.OBSERVE_ONLY, why: '涉及用户决定，但还没有明确做法 —— 先观察' }
   }
 
@@ -195,16 +184,33 @@ function triage(items, options = {}) {
     groups.get(key).push(item)
   }
 
-  /* 每组：谁代表、组里有没有已验证的（冲突判定用） */
+  /*
+   * 每组：谁代表、组里哪些条目**做法与别人互斥**（第二阶段改成按做法判，不再只看
+   * 「组里有没有 verified」—— 那是布尔粗判，两条 verified 做法冲突时反而判不出来）。
+   */
   const info = new Map()
   for (const [key, members] of groups) {
     const sorted = [...members].sort(
       (a, b) => Number(a?.createdAt ?? 0) - Number(b?.createdAt ?? 0) || String(a?.id).localeCompare(String(b?.id)),
     )
+    /*
+     * ★ 代表**优先取已验证的那条**（第二阶段验收抓到）：旧代码直接取 `sorted[0]`，
+     *   于是「已生效的经验 + 后来的同根因候选」里，候选可能因为 id 字母序排前面
+     *   而当上代表 → 界面把**已验证**的那条显示成「重复」、把候选显示成「自动验证中」。
+     *   语义上代表应是「这组里最有结论的那条」。
+     */
+    const lead = sorted.find((item) => String(item?.status) === schema.STATUS.VERIFIED) ?? sorted[0]
+    /* 组内两两比一次：只能跟**已有结论**的条目冲突（verified），候选之间比不出对错 */
+    const concluded = members.filter((item) => String(item?.status) === schema.STATUS.VERIFIED)
+    const conflictsOf = (item) =>
+      concluded.filter((other) => other !== item && identity.conflictOf(item, other))
     info.set(key, {
-      lead: sorted[0],
+      lead,
       size: sorted.length,
-      verified: members.some((item) => String(item?.status) === schema.STATUS.VERIFIED),
+      conflictsOf,
+      /* 组内是否「有冲突」—— 整个组只算**一件**用户事项（角标口径） */
+      conflicted: concluded.some((one) => concluded.some((other) => one !== other && identity.conflictOf(one, other)))
+        || members.some((item) => String(item?.status) === schema.STATUS.CANDIDATE && conflictsOf(item).length > 0),
     })
   }
 
@@ -212,15 +218,13 @@ function triage(items, options = {}) {
     const key = groupKeyOf(item)
     const group = info.get(key)
     const isLead = group?.lead === item
-    const conflicted =
-      Boolean(group?.verified) &&
-      String(item?.status) === schema.STATUS.CANDIDATE &&
-      !isLead
+    /* 与组内**已生效**条目做法互斥的那些（冲突优先于重复，见 classOf） */
+    const conflictWith = group?.conflictsOf(item) ?? []
     const { cls, why } = classOf(item, {
       now: options.now,
       windowMs: options.windowMs,
       duplicateOf: isLead ? '' : String(group?.lead?.id ?? ''),
-      conflicted,
+      conflictWith,
     })
     return {
       ...item,
@@ -231,6 +235,10 @@ function triage(items, options = {}) {
         groupSize: group?.size ?? 1,
         /** 组代表 = 这一组真正的「一条待办」 */
         lead: isLead,
+        /** 与哪几条已生效的经验做法互斥（界面要能说清「跟谁冲突」） */
+        conflictWith: conflictWith.map((one) => String(one?.id ?? '')),
+        /** 整个组是否有冲突 —— 角标按组算，一个组只算一件用户事项 */
+        groupConflicted: Boolean(group?.conflicted),
       },
     }
   })

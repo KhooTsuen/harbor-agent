@@ -87,7 +87,23 @@ export function ExperienceTab() {
     void refresh()
   }, [refresh])
 
-  async function act(item: ExperienceItem, action: 'approve' | 'reject' | 'restore' | 'amend') {
+  async function act(
+    item: ExperienceItem,
+    action: 'approve' | 'reject' | 'restore' | 'amend' | 'goto_lead',
+  ) {
+    /*
+     * 「看那一条」是**纯导航**，不落任何状态变化（duplicate 不该在重复项上做决定）：
+     * 界面直接滚到组代表那一行，不走 IPC。
+     */
+    if (action === 'goto_lead') {
+      const leadId = shown.find((one) => one.id !== item.id && one.triage?.lead)?.id
+      if (leadId) {
+        document
+          .querySelector(`[data-experience-id="${leadId}"]`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      return
+    }
     const result = await experienceReview({
       id: item.id,
       action,

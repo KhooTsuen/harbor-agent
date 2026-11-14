@@ -11,6 +11,7 @@
  * 两边各写一份必然漂 —— 2026-10 栽过四次，见约束机制说明）。
  */
 const store = require('../core/experience-store.cjs')
+const archive = require('../core/experience-archive.cjs')
 
 function register({ ipcMain }) {
   /*
@@ -19,6 +20,10 @@ function register({ ipcMain }) {
    *
    * 每条带 `triage`（五类分流），`stats` 之外多给一份 `summary`：
    * 界面角标只认 `summary.needsUser` —— 候选总数不是「等你处理」的数量。
+   *
+   * ★ `archive` 是**真实归档索引**（第二阶段验收第 6 条）：总数 / 按原因 / 代表信息
+   *   （含原 id、归档时间、原因，文本截断）。它读的是归档文件本身，不是活跃库。
+   *   **不新增 IPC 通道** —— 挂在同一个 list 返回里，随刷新一起更新。
    */
   ipcMain.handle('experience:list', (_event, options = {}) => ({
     ok: true,
@@ -28,6 +33,7 @@ function register({ ipcMain }) {
     }),
     stats: store.stats(),
     summary: store.summary(),
+    archive: archive.index({ limit: 50 }),
   }))
 
   ipcMain.handle('experience:stats', () => ({ ok: true, stats: store.stats(), summary: store.summary() }))
