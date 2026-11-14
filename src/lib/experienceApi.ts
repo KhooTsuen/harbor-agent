@@ -1,4 +1,9 @@
-import type { ExperienceAction, ExperienceItem, ExperienceStats } from '@/types/experience'
+import type {
+  ExperienceAction,
+  ExperienceItem,
+  ExperienceStats,
+  ExperienceSummary,
+} from '@/types/experience'
 
 /* ══════════════════════════════════════════════════════════════
    经验（自我纠错闭环）的桥包装
@@ -16,28 +21,46 @@ export function experienceSupported(): boolean {
   return Boolean(bridge?.experienceList)
 }
 
+/** 空汇总（浏览器预览 / 桥不可用时用）—— **全 0 而不是 null**：界面直接显示「还没有」 */
+export const EMPTY_SUMMARY: ExperienceSummary = {
+  observing: 0,
+  autoVerifying: 0,
+  verified: 0,
+  archived: 0,
+  needsUser: 0,
+  needsUserItems: 0,
+  total: 0,
+}
+
 export async function experienceList(options?: {
   status?: string
   includeClosed?: boolean
-}): Promise<{ items: ExperienceItem[]; stats: ExperienceStats }> {
+}): Promise<{ items: ExperienceItem[]; stats: ExperienceStats; summary: ExperienceSummary }> {
   const empty: ExperienceStats = { total: 0, byStatus: {}, verified: 0 }
-  if (!bridge?.experienceList) return { items: [], stats: empty }
+  if (!bridge?.experienceList) return { items: [], stats: empty, summary: EMPTY_SUMMARY }
   try {
     const result = await bridge.experienceList(options)
-    return { items: result.items ?? [], stats: result.stats ?? empty }
+    return {
+      items: result.items ?? [],
+      stats: result.stats ?? empty,
+      summary: result.summary ?? EMPTY_SUMMARY,
+    }
   } catch {
-    return { items: [], stats: empty }
+    return { items: [], stats: empty, summary: EMPTY_SUMMARY }
   }
 }
 
-export async function experienceStats(): Promise<ExperienceStats> {
+export async function experienceStats(): Promise<{
+  stats: ExperienceStats
+  summary: ExperienceSummary
+}> {
   const empty: ExperienceStats = { total: 0, byStatus: {}, verified: 0 }
-  if (!bridge?.experienceStats) return empty
+  if (!bridge?.experienceStats) return { stats: empty, summary: EMPTY_SUMMARY }
   try {
     const result = await bridge.experienceStats()
-    return result.stats ?? empty
+    return { stats: result.stats ?? empty, summary: result.summary ?? EMPTY_SUMMARY }
   } catch {
-    return empty
+    return { stats: empty, summary: EMPTY_SUMMARY }
   }
 }
 

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
-import type { ExperienceItem, ExperienceStats } from '@/types/experience'
+import type { ExperienceItem, ExperienceSummary } from '@/types/experience'
 import { useUIStore } from '@/stores/useUIStore'
 import { experienceList, experienceReview, experienceSupported } from '@/lib/experienceApi'
+import { FILTERS, matchesFilter, sortForReview, type Filter } from '@/lib/experienceDisplay'
 import { Button } from '@/components/ui/Button'
 import { Row, SectionTitle } from '../parts'
-import { FILTERS, type Filter } from '@/lib/experienceDisplay'
 import { ExperienceRow } from './ExperienceRow'
 
 /* ══════════════════════════════════════════════════════════════
@@ -56,8 +56,16 @@ const LIFECYCLE = [
 export function ExperienceTab() {
   const showToast = useUIStore((s) => s.showToast)
   const [items, setItems] = useState<ExperienceItem[]>([])
-  const [stats, setStats] = useState<ExperienceStats>({ total: 0, byStatus: {}, verified: 0 })
-  const [filter, setFilter] = useState<Filter>('pending')
+  const [summary, setSummary] = useState<ExperienceSummary>({
+    observing: 0,
+    autoVerifying: 0,
+    verified: 0,
+    archived: 0,
+    needsUser: 0,
+    needsUserItems: 0,
+    total: 0,
+  })
+  const [filter, setFilter] = useState<Filter>('needs_user')
   const [category, setCategory] = useState('')
   const [busy, setBusy] = useState(false)
   /* 批准 / 改做法时手写的那句「该怎么做」：按 id 存 */
@@ -71,7 +79,7 @@ export function ExperienceTab() {
     /* 管理视图连「已驳回」一起要：这一页要能回答「我上次驳回过什么」 */
     const result = await experienceList({ includeClosed: true })
     setItems(result.items)
-    setStats(result.stats)
+    setSummary(result.summary)
     setBusy(false)
   }, [])
 
@@ -118,12 +126,20 @@ export function ExperienceTab() {
    */
   const supported = experienceSupported()
 
-  const shown = items.filter((item) => {
-    if (category && item.category !== category) return false
-    if (filter === 'all') return true
-    if (filter === 'pending') return item.pending
-    return item.status === filter
-  })
+  /*
+   * 筛选 + 排序。
+   *
+   * ★ 第一阶段：口径从「状态」换成「分流分类」（判据在主进程 experience-triage）。
+   *   默认档是「需要你决定」—— 以前默认「待处理」实际是 `status === candidate`，
+   *   643 条候选全堆在首屏，而其中真要人做决定的是 0 条。
+   *   需要你决定的排最前（其余按更新时间）。
+   */
+  const shown = sortForReview(
+    items.filter((item) => {
+      if (category && item.category !== category) return false
+      return matchesFilter(item, filter)
+    }),
+  )
 
   return (
     <>
@@ -144,11 +160,12 @@ export function ExperienceTab() {
 
       <Row
         label="现在库里有"
-        hint="待处理 = 还没被验证通过、也没被驳回的；生效中 = 会进每轮提示。库容量上限 200 条，超出时先清最旧的已驳回条目"
+        hint="观察记录 = 系统记着看、不指望你；自动验证中 = 有可信验证器，它会自己接着验；需要你决定 = 涉及偏好或边界且系统拿不准（只有这些才值得你花时间）；已归档 = 过期或同一根因的复现，留档可查"
       >
         <span className="font-mono text-dense text-fg-secondary">
-          共 {stats.total} 条 · 待处理 {stats.byStatus.candidate ?? 0} · 生效中{' '}
-          {stats.byStatus.verified ?? 0} · 已停止 {stats.byStatus.suspended ?? 0}
+          观察记录 {summary.observing} · 自动验证中 {summary.autoVerifying} · 已验证并生效{' '}
+          {summary.verified} · 已归档 {summary.archived} ·{' '}
+          <strong className="font-semibold text-fg-primary">需要你决定 {summary.needsUser}</strong>
         </span>
       </Row>
 
@@ -212,9 +229,13 @@ export function ExperienceTab() {
         <p className="px-1 py-3 text-dense text-fg-secondary">读取中…</p>
       ) : shown.length === 0 ? (
         <p className="px-1 py-3 text-dense text-fg-secondary">
-          {filter === 'pending'
-            ? '没有待处理的。跑任务时真失败了，这里会出现一条候选（不会直接变成规则）。'
-            : '这一类现在是空的。'}
+          {filter === 'needs_user'
+            ? '没有需要你决定的 —— 系统自己能验的都在自己验，剩下的只当观察记录。'
+            : filter === 'auto'
+              ? '暂时没有正在自动验证的。'
+              : filter === 'observe'
+                ? '暂时没有纯观察的记录。'
+                : '这一类现在是空的。'}
         </p>
       ) : (
         <ul className="flex flex-col gap-2">

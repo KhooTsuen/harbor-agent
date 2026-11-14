@@ -9,6 +9,57 @@
      experience-schema.cjs 的 `injectable()` 里，两边各写一份必然漂。
 */
 
+/**
+ * 经验的**管理视图分类**（第一阶段：候选归并与人工待办降噪）。
+ *
+ * ⚠️ 这是**派生分类**，不是生命周期状态：`status` 仍只有
+ * `candidate / verified / suspended / rejected / deprecated` 五个。
+ * 分类判据全在 `electron/core/experience-triage.cjs`（唯一真相源），
+ * 前端只消费、不重算。
+ */
+export type ExperienceTriage =
+  /** 有可信验证器、还在窗口内 —— 系统自己接着验 */
+  | 'auto_verify'
+  /** 没验证器 / 类别不自动升 —— 只记着看，不打扰人 */
+  | 'observe_only'
+  /** 真的要用户拍板 */
+  | 'needs_user'
+  /** 过了验证窗口 —— 退出活跃待办，留档可查 */
+  | 'stale'
+  /** 同一根因的第 N 次复现 —— 不是新的待办 */
+  | 'duplicate'
+
+/** 分流结果（主进程算好送过来，前端不重算） */
+export interface ExperienceTriageInfo {
+  /** 空串 = 这条不参与分流（verified / suspended 是已有结论的条目） */
+  cls: ExperienceTriage | ''
+  /** 为什么归到这一类（人话，直接显示） */
+  why: string
+  /** 同一根因的组键 */
+  groupKey: string
+  /** 这一组有多少条（含自己） */
+  groupSize: number
+  /** 是不是本组的代表（一组只留最早那条当「一条待办」） */
+  lead: boolean
+}
+
+/** 面向普通用户的五档汇总 —— **角标只认 `needsUser`** */
+export interface ExperienceSummary {
+  /** 观察记录（系统记着看，不指望用户） */
+  observing: number
+  /** 自动验证中 */
+  autoVerifying: number
+  /** 已验证并生效 */
+  verified: number
+  /** 已归档（过期 + 重复） */
+  archived: number
+  /** ★ 真正需要用户决定的（按组算，同一根因只算一条活） */
+  needsUser: number
+  /** 需要用户决定的原始条数（诊断用，界面不显示成「待办」） */
+  needsUserItems: number
+  total: number
+}
+
 /** 状态：只有 verified 会进提示（见 experience-schema.INJECTABLE） */
 export type ExperienceStatus = 'candidate' | 'verified' | 'suspended' | 'rejected' | 'deprecated'
 
@@ -77,13 +128,19 @@ export interface ExperienceItem {
   history: Array<{ at: number; from: string; to: string; why: string }>
   recipe?: { key: string; evidence: string; adoptedAt: number }
   approval?: ExperienceApproval | null
-  /* ── 以下三个由主进程算好（见 experience-store.listForReview）── */
+  /* ── 以下由主进程算好（见 experience-store.listForReview）── */
   /** 现在能不能进提示 */
   injectable: boolean
-  /** 还能被人动（candidate / suspended） */
+  /** 还能被人动（candidate / suspended）—— **这是状态层，不是「等你处理」** */
   pending: boolean
   /** 不能批准的原因（空串 = 可以） */
   blockedReason: string
+  /**
+   * 五类分流（第一阶段）。`cls` 为空串 = 这条不参与分流（verified / suspended）。
+   * ★ 界面判断「要不要用户管」只认 `triage.cls === 'needs_user'`，
+   *   不认 `pending`、更不认 `status === 'candidate'`。
+   */
+  triage?: ExperienceTriageInfo
 }
 
 export interface ExperienceStats {
@@ -103,11 +160,18 @@ export type ExperienceAction = 'approve' | 'reject' | 'restore' | 'amend'
 
 /** 挂在 `window.workbench` 上的那几个方法（backend.ts 通过 extends 合回去） */
 export interface ExperienceBridge {
-  experienceList: (options?: {
-    status?: string
-    includeClosed?: boolean
-  }) => Promise<{ ok: boolean; items: ExperienceItem[]; stats: ExperienceStats }>
-  experienceStats: () => Promise<{ ok: boolean; stats: ExperienceStats }>
+  experienceList: (options?: { status?: string; includeClosed?: boolean }) => Promise<{
+    ok: boolean
+    items: ExperienceItem[]
+    stats: ExperienceStats
+    /** 五档汇总（角标只认 `needsUser`）—— 第一阶段新增 */
+    summary?: ExperienceSummary
+  }>
+  experienceStats: () => Promise<{
+    ok: boolean
+    stats: ExperienceStats
+    summary?: ExperienceSummary
+  }>
   /**
    * 人做一次决定。失败时 `reason` 是机器可读的原因：
    * `needs_action`（没有可注入的做法）/ `blocked`（状态不允许）/ `no_such_item`。

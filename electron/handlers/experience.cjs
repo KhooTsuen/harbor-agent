@@ -16,6 +16,9 @@ function register({ ipcMain }) {
   /*
    * 管理视图：**不传 projectId** = 看全库（语义同 memory-scope，见那边文件头）。
    * 设置页本来就是「我要管所有经验」的地方，按项目过滤反而看不到该批的那条。
+   *
+   * 每条带 `triage`（五类分流），`stats` 之外多给一份 `summary`：
+   * 界面角标只认 `summary.needsUser` —— 候选总数不是「等你处理」的数量。
    */
   ipcMain.handle('experience:list', (_event, options = {}) => ({
     ok: true,
@@ -24,9 +27,10 @@ function register({ ipcMain }) {
       includeClosed: options?.includeClosed === true,
     }),
     stats: store.stats(),
+    summary: store.summary(),
   }))
 
-  ipcMain.handle('experience:stats', () => ({ ok: true, stats: store.stats() }))
+  ipcMain.handle('experience:stats', () => ({ ok: true, stats: store.stats(), summary: store.summary() }))
 
   ipcMain.handle('experience:review', (_event, payload = {}) => {
     const result = store.review(String(payload?.id ?? ''), {

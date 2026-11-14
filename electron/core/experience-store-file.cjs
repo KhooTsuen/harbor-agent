@@ -107,7 +107,14 @@ function persist(data) {
     /* 诊断只说「丢弃了几条、哪几个 id」，**不含原文** */
     log.warn(`经验落盘前拦下 ${dropped.length} 条（文本仍像密钥）：${dropped.join(',')}`)
   }
-  const body = JSON.stringify({ version: 1, items: kept }, null, 2)
+  /*
+   * ★ 保留 `data` 里除 `items` 外的**其它顶层字段**（第 19 项迁移标记踩到）：
+   *   以前这里硬编码 `{ version: 1, items: kept }`，于是 `migration` 这类记账字段
+   *   一写盘就被吞掉 —— 迁移标记没了，下一次启动会**再迁一遍**（幂等失效）。
+   *   顶层是「文件的属性」，不是某一版写死的样子，写盘不该替调用方决定去留。
+   */
+  const { items: _ignored, ...rest } = data ?? {}
+  const body = JSON.stringify({ ...rest, version: rest.version ?? 1, items: kept }, null, 2)
   writeAtomic(filePath(), body)
   /* 刚写下去的这份就是最新内容：把缓存对齐，省掉下一次 load 的读盘 */
   try {
@@ -126,16 +133,77 @@ function recordMove(item, from, to, why) {
   item.history.push({ at: item.updatedAt, from, to, why: String(why ?? '').slice(0, 120) })
 }
 
-/** 容量控制：先清已经明确没用的（rejected / deprecated）最旧的 */
-function trim(data) {
-  if (data.items.length <= schema.MAX_ITEMS) return
-  const removable = data.items
-    .filter((item) => !schema.INJECTABLE.has(item.status) && item.status !== schema.STATUS.CANDIDATE)
-    .sort((a, b) => a.updatedAt - b.updatedAt)
-  while (data.items.length > schema.MAX_ITEMS && removable.length > 0) {
-    const victim = removable.shift()
-    data.items = data.items.filter((item) => item.id !== victim.id)
+/**
+ * 归档：整条写 `experiences-archive.jsonl`（一行一条，追加，不解压不丢字段）。
+ *
+ * 为什么不是直接 `rm`：经验库有上限，超出的条目必须**有去处**。直接删掉等于
+ * 「用户的数据悄悄消失」，而出处不明的删除正是这个项目反复避免的事
+ * （与 `safe-write.keepCorruptCopy` 同一条底线）。
+ *
+ * @param {object[]} items 要归档的条目
+ * @param {string} reason 归档原因（诊断 / 事后追溯用）
+ * @returns {string} 归档文件路径；没写返回空串
+ */
+function archive(items, reason = '') {
+  const list = Array.isArray(items) ? items.filter(Boolean) : []
+  if (list.length === 0) return ''
+  const dest = path.join(DIRS.data, 'experiences-archive.jsonl')
+  const at = Date.now()
+  const lines = list.map((item) => JSON.stringify({ archivedAt: at, reason, item }))
+  try {
+    fs.appendFileSync(dest, `${lines.join('\n')}\n`, 'utf8')
+    return dest
+  } catch (error) {
+    log.warn(`经验归档写入失败（${list.length} 条仍留在库里）：${error?.message ?? error}`)
+    return ''
   }
+}
+
+/**
+ * 容量控制：超出上限时按「最没用」的顺序淘汰，**淘汰的先进归档**。
+ *
+ * ★ 旧实现把 `candidate` 排除在淘汰之外（`&& status !== CANDIDATE`），于是
+ *   候选可以无限增长 —— Dev 库实测 660 条、库里上限是 200。候选**不是特权阶层**：
+ *   它们既没被验证、也不会被注入，恰恰是最该先走的一批。
+ *
+ * 淘汰优先级（同优先级内 `updatedAt` 最旧的先走）：
+ *   0  rejected / deprecated —— 已明确没用的
+ *   1  candidate            —— 没验证、不注入的观察记录
+ *   2  suspended            —— 被反例打停的（保留价值高于候选）
+ *   verified **永不淘汰**（正在生效的建议，清掉就是凭空丢知识）
+ *
+ * @returns {{ dropped: number, archiveFile: string }}
+ */
+function trim(data) {
+  if (!Array.isArray(data?.items) || data.items.length <= schema.MAX_ITEMS) {
+    return { dropped: 0, archiveFile: '' }
+  }
+  const rank = (item) => {
+    if (item.status === schema.STATUS.REJECTED || item.status === schema.STATUS.DEPRECATED) return 0
+    if (item.status === schema.STATUS.CANDIDATE) return 1
+    if (item.status === schema.STATUS.SUSPENDED) return 2
+    return 9 /* verified / 未知状态：不淘汰 */
+  }
+  const removable = data.items
+    .filter((item) => rank(item) < 9)
+    .sort((a, b) => rank(a) - rank(b) || Number(a.updatedAt ?? 0) - Number(b.updatedAt ?? 0))
+
+  const victims = []
+  let excess = data.items.length - schema.MAX_ITEMS
+  for (const item of removable) {
+    if (excess <= 0) break
+    victims.push(item)
+    excess -= 1
+  }
+  if (victims.length === 0) return { dropped: 0, archiveFile: '' }
+
+  /* 先归档、再移出：归档写不进去就**不删**（宁超上限，不丢数据） */
+  const archiveFile = archive(victims, 'trim-over-capacity')
+  if (!archiveFile) return { dropped: 0, archiveFile: '' }
+  const gone = new Set(victims.map((item) => item.id))
+  data.items = data.items.filter((item) => !gone.has(item.id))
+  log.info(`经验库超上限：已归档并移出 ${victims.length} 条（现状 ${data.items.length} 条）`)
+  return { dropped: victims.length, archiveFile }
 }
 
 /** 注入账：记住「这条被注进过提示」—— 反例判定要用它区分「用过才坏」 */
@@ -178,6 +246,7 @@ module.exports = {
   persist,
   recordMove,
   trim,
+  archive,
   touchInjected,
   get,
   stats,

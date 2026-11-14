@@ -14,31 +14,34 @@ const log = require('./log.cjs')
 const schema = require('./experience-schema.cjs')
 const guard = require('./experience-guard.cjs')
 const file = require('./experience-store-file.cjs')
+const triage = require('./experience-triage.cjs')
 
 /**
- * 去重键：**同一作用域 + 同一工具 + 同一类别 + 同一原因码 + 同一目标 + 同一句归一化文本**
- * 才算同一件事。
+ * 去重键 = **视图归并键**（同一个函数，硬约束 9）。
  *
- * 加 `scopeKey` 与 `target` 是反例 2 的修法：
+ * 以前这里是自己拼的 `scopeKey|tool|category|reasonCode|target|text`，与
+ * `experience-triage.groupKeyOf` 是两份会漂的口径。更关键的是尾部那个 `text`
+ * 是「整份输出前 240 字」：文件名、堆栈、日志前缀一变就是新键 ——
+ * Dev 库里 643 条候选**一对一**，零归并，全是这么来的。
+ *
+ * 现在统一交给 `triage.groupKeyOf`：有工具 + 有目标时不吃文本，特征不足时才退回吃。
+ * 于是「同一根因再来一次」真的落成 `reproduced +1`，而不是又开一条待办。
+ *
+ * 加 `scopeKey` 与 `target` 是反例 2 的修法（别删）：
  *   · 少了作用域，甲项目 `npm test` 挂了会被乙项目的复现「接力」成同一条；
  *   · 少了目标，同一个文件名的两个不同路径也会被当成一回事。
  */
 function candidateKey(feature, input = {}) {
-  const scope = ['global', 'project', 'session'].includes(input.scope) ? input.scope : 'global'
-  const scopeKey =
-    scope === 'project'
-      ? `project:${input.projectId ?? ''}`
-      : scope === 'session'
-        ? `session:${input.sessionId ?? ''}`
-        : 'global'
-  return [
-    scopeKey,
-    String(feature?.tool ?? ''),
-    String(feature?.category ?? ''),
-    String(feature?.reasonCode ?? ''),
-    String(feature?.target ?? ''),
-    String(feature?.text ?? ''),
-  ].join('|')
+  return triage.groupKeyOf({
+    scope: ['global', 'project', 'session'].includes(input.scope) ? input.scope : 'global',
+    projectId: input.projectId,
+    sessionId: input.sessionId,
+    tool: feature?.tool,
+    category: feature?.category,
+    reasonCode: feature?.reasonCode,
+    target: feature?.target,
+    text: feature?.text,
+  })
 }
 
 /**

@@ -49,14 +49,16 @@ export function SettingsModal() {
   const hiddenTabs = useMemo(() => hiddenTabsOf(SETTINGS_TABS, settingsView), [settingsView])
 
   /*
-   * 经验页被收起时，**点名「有 N 条等你处理」**。
+   * 经验页被收起时，**点名「有 N 条等你决定」**。
    *
    * 为什么必须有（真机走出来的）：设置默认是简洁视图，「经验与规则」在详细视图里，
-   * 于是审批入口默认是**收着**的 —— 一条候选攒在那儿等人拍板，用户根本不知道。
-   * 这一行只说「有几条」并给直达按钮，**不复制那一页的内容**（同 P2 #1 的口径）。
+   * 于是审批入口默认是**收着**的。
    *
-   * 数据走 `stats.byStatus`（主进程算好的分布），前端不自己数状态 ——
-   * 「什么算待处理」只有 `schema` 一处口径。
+   * ★ 第一阶段改动（2026-11-15）：**只认 `summary.needsUser`**。
+   *   以前这里读 `stats.byStatus.candidate` —— 而候选是**状态**，不是「用户的活」：
+   *   Dev 库里 643 条候选，其中 590 条已过验证窗口、621 条有可信验证器会自动验，
+   *   真正需要人拍板的是 0 条。用候选总数等于凭空造出 643 件待办。
+   *   判据在 `experience-triage.cjs`（唯一真相源），这里只显示数字。
    */
   const [pendingExperience, setPendingExperience] = useState(0)
   const needsExperience =
@@ -65,8 +67,8 @@ export function SettingsModal() {
     if (!open || !needsExperience) return
     let alive = true
     void (async () => {
-      const stats = await experienceStats()
-      if (alive) setPendingExperience(stats.byStatus.candidate ?? 0)
+      const { summary } = await experienceStats()
+      if (alive) setPendingExperience(summary.needsUser)
     })()
     return () => {
       alive = false
@@ -147,14 +149,14 @@ export function SettingsModal() {
             </p>
           ) : null}
           {/*
-            待审批的经验**必须点名**（真机走出来的缺口）：「经验与规则」在详细视图里，
-            而设置默认是简洁视图 —— 一条候选攒在那儿等人拍板，用户根本不知道。
-            只在真的有东西等的时候出现（0 条时一个字都不显示，避免噪音）。
+            需要你决定的经验**必须点名**（真机走出来的缺口）：「经验与规则」在详细视图里，
+            而设置默认是简洁视图。只在**真的需要你决定**时出现 —— 观察记录、自动验证中、
+            已归档的都不算（判据在 experience-triage.cjs），0 条时一个字都不显示。
           */}
           {needsExperience && pendingExperience > 0 ? (
             <p className="mb-2 rounded-sm border border-line-hairline bg-bg-raised/30 px-2 py-1.5 text-2xs leading-relaxed text-fg-secondary">
-              有 <strong className="font-semibold">{pendingExperience}</strong> 条经验在等你处理
-              （系统学到了、但还没被确认，现在**不会**进提示）。
+              有 <strong className="font-semibold">{pendingExperience}</strong> 条经验需要你决定
+              （涉及偏好或边界，系统拿不准，在你定之前**不会**进提示）。
               <button
                 type="button"
                 className="ml-1 underline hover:text-fg-primary"

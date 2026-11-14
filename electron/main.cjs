@@ -125,13 +125,8 @@ function createWindow() {
     void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
 
-  /*
-   * 关窗口 ≠ 退出。
-   *
-   * 本地 agent 经常在跑长任务，点个 × 就把进程杀了太粗暴 ——
-   * 默认藏到托盘，任务继续跑，点托盘图标就回来。
-   * 自检 / 截图模式例外（那两种模式要能正常退出）。
-   */
+  /* 关窗口 ≠ 退出：本地 agent 常跑长任务，点 × 就杀进程太粗暴 —— 默认藏托盘、
+     任务继续跑，点托盘图标回来。自检 / 截图模式例外（那两种要能正常退出）。 */
   win.on('close', (event) => {
     if (HEADLESS || isQuitting()) return
     if (config.get().general.minimizeToTray === false) return
@@ -248,6 +243,17 @@ if (!gotLock) {
 
     /* 上一轮如果是被强杀/崩溃退出的，任务会卡在 running（续不了）—— 见 boot-cleanup.cjs */
     bootCleanup.sweepStaleTasks()
+
+    /* 经验库一次性迁移（第一阶段：候选归并与待办降噪）—— 幂等，跑过就跳过。
+       放在窗口之前：界面第一眼读到的 stats 就该是迁移后的数。失败不影响启动，
+       原文件不动，但要说清原因（静默失败等于下次照旧）。 */
+    try {
+      const r = require('./core/experience-migrate.cjs').run()
+      if (!r.ok) log.warn(`经验迁移未完成（原文件未改动）：${r.error}`)
+      else if (!r.skipped) log.info(`经验迁移：${r.before} → ${r.after} 条（归并 ${r.merged}、归档 ${r.archived}）`)
+    } catch (error) {
+      log.warn(`经验迁移异常（原文件未改动）：${error instanceof Error ? error.message : error}`)
+    }
 
     createWindow()
 

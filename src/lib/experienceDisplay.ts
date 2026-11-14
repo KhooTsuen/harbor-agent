@@ -1,4 +1,4 @@
-import type { ExperienceItem, ExperienceStatus } from '@/types/experience'
+import type { ExperienceItem, ExperienceStatus, ExperienceTriage } from '@/types/experience'
 
 /* ══════════════════════════════════════════════════════════════
    经验页的**显示口径**（文案 / 语义色 / 一行摘要）
@@ -30,14 +30,63 @@ export const STATUS_COLOR: Record<
   deprecated: 'neutral',
 }
 
-export type Filter = 'pending' | 'verified' | 'suspended' | 'all'
+export type Filter = 'needs_user' | 'observe' | 'auto' | 'verified' | 'suspended' | 'all'
 
+/**
+ * 筛选档位。
+ *
+ * ★ 第一阶段重排：**第一档是「需要你决定」**（真的要做的事），
+ *   「观察记录 / 自动验证中」是系统自己的活，放后面；已归档的在「全部」里看。
+ *   以前第一档叫「待处理」但口径是 `status === candidate` —— 643 条候选全堆在那儿。
+ */
 export const FILTERS: Array<{ id: Filter; label: string }> = [
-  { id: 'pending', label: '待处理' },
+  { id: 'needs_user', label: '需要你决定' },
+  { id: 'auto', label: '自动验证中' },
+  { id: 'observe', label: '观察记录' },
   { id: 'verified', label: '生效中' },
   { id: 'suspended', label: '已停止' },
   { id: 'all', label: '全部' },
 ]
+
+/** 五类分流各叫什么（诊断/历史视图里显示） */
+export const TRIAGE_LABEL: Record<ExperienceTriage, string> = {
+  needs_user: '需要你决定',
+  auto_verify: '自动验证中',
+  observe_only: '观察记录',
+  stale: '已过期',
+  duplicate: '同一根因',
+}
+
+/** 五类的语气色（与状态色同一个色板，不新造颜色） */
+export const TRIAGE_COLOR: Record<
+  ExperienceTriage,
+  'waiting' | 'completed' | 'warning' | 'failed' | 'neutral'
+> = {
+  needs_user: 'warning',
+  auto_verify: 'waiting',
+  observe_only: 'neutral',
+  stale: 'neutral',
+  duplicate: 'neutral',
+}
+
+/** 一条经验是否属于某一档筛选 */
+export function matchesFilter(item: ExperienceItem, filter: Filter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'verified') return item.status === 'verified'
+  if (filter === 'suspended') return item.status === 'suspended'
+  /* 其余三档按分流分类判（判据在主进程，这里只读结果） */
+  const cls = item.triage?.cls ?? ''
+  if (filter === 'needs_user') return cls === 'needs_user'
+  if (filter === 'auto') return cls === 'auto_verify'
+  if (filter === 'observe') return cls === 'observe_only'
+  return true
+}
+
+/** 列表排序：需要你决定的排最前，其余按更新时间（诊断视图里也一样） */
+export function sortForReview(items: ExperienceItem[]): ExperienceItem[] {
+  const rank = (item: ExperienceItem) => (item.triage?.cls === 'needs_user' ? 0 : 1)
+  return [...items].sort((a, b) => rank(a) - rank(b) || Number(b.updatedAt) - Number(a.updatedAt))
+}
 
 /** 一条经验在一行里要说清的事（多一条都嫌长 —— 这一页每行都很挤） */
 export function metaOf(item: ExperienceItem): string[] {

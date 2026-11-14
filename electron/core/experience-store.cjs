@@ -19,6 +19,7 @@ const schema = require('./experience-schema.cjs')
 const file = require('./experience-store-file.cjs')
 const write = require('./experience-store-write.cjs')
 const approve = require('./experience-approve.cjs')
+const triage = require('./experience-triage.cjs')
 
 /**
  * 列出经验。`projectId` / `sessionId` 的键在不在，语义与记忆完全一样
@@ -39,22 +40,10 @@ function list(options = {}) {
 }
 
 /**
- * 设置页用的列表：**管理视图**（不带 projectId = 看全库，语义同 memory-scope）。
- *
- * 每条多带一个 `injectable` —— 它是 `schema.injectable` 的结论（唯一判据），
- * 界面据此显示「生效中 / 已停用」。**别在渲染层自己拼这个判断**：
- * 「人批的不看验证器版本」这条口径写在 schema 里，前端再算一遍必然漂。
- *
- * `pending` = 还能被人动一条的（candidate / suspended），界面据此决定显不显示按钮。
- */
-function listForReview(options = {}) {
-  const items = list({ ...options, projectId: undefined, includeClosed: options.includeClosed === true })
-  return items.map(describeForReview)
-}
-
-/**
  * 单条经验在设置页里长什么样（列表和「刚批完那一条」用同一个形状）。
  * 判据仍然只有 `schema.injectable` 与 `approve.blockReason` 两处。
+ *
+ * ★ `triage` 在 `listForReview` 里统一算（要整库才能判重复），这里不带。
  */
 function describeForReview(item) {
   if (!item) return null
@@ -64,6 +53,29 @@ function describeForReview(item) {
     pending: item.status === schema.STATUS.CANDIDATE || item.status === schema.STATUS.SUSPENDED,
     blockedReason: approve.blockReason(item, approve.ACTION.APPROVE),
   }
+}
+
+/**
+ * 设置页列表 + **分流**（第一阶段：候选归并与人工待办降噪）。
+ *
+ * 每条多带一个 `triage`：`{ cls, why, groupKey, groupSize, lead }`。
+ * 分类判据全在 `experience-triage.cjs`（唯一真相源），这里只负责把整库喂给它 ——
+ * 重复判定需要看**全库**，所以不能逐条算。
+ *
+ * ★ `pending`（状态层）与 `triage.cls === 'needs_user'`（管理视图层）是两件事：
+ *   前者说「这条状态还能被人动」，后者说「这条真的需要用户做决定」。
+ *   界面角标只能认后者 —— 否则 643 条候选全被说成「等你处理」。
+ */
+function listForReview(options = {}) {
+  const items = list({ ...options, projectId: undefined, includeClosed: options.includeClosed === true })
+  const { items: withTriage } = triage.triage(items)
+  return withTriage.map(describeForReview)
+}
+
+/** 分档汇总（含 needsUser —— 角标只认这个数） */
+function summary() {
+  const { summary: view } = triage.triage(list({ projectId: undefined, includeClosed: true }))
+  return view
 }
 
 module.exports = {
@@ -83,4 +95,5 @@ module.exports = {
   list,
   listForReview,
   describeForReview,
+  summary,
 }

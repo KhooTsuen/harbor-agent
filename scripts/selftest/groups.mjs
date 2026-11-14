@@ -238,6 +238,7 @@ import { run as decisionEventNamesGroup } from './groups/141-decision-event-name
 import { run as usagePageFreezeGroup } from './groups/228-usage-page-freeze.mjs'
 import { run as replyTruncationGroup } from './groups/229-reply-truncation.mjs'
 import { run as summaryPhaseGroup } from './groups/230-summary-phase.mjs'
+import { run as experienceTriageGroup } from './groups/231-experience-triage.mjs'
 /* ★ 顺序即运行顺序，保持既有次序不动 */
 export const GROUPS = [
   basics, skillsMemory, fsSafety, reliability,
@@ -294,6 +295,5 @@ export const GROUPS = [
   edgeInstallGroup, edgeIngestNoteGroup, mcpRuntimeGateGroup, sensitiveGrantGroup, sensitiveGrantRecordGroup,
   memoryMetadataGroup, memoryDedupeScopeGroup, execParityGroup, llmAttributionGroup, edgeTargetGuardGroup,
   userGrantsGroup, contextIntegrityGroup, usageAccountingGroup, recallGroup, cardGrantGroup, growthRetentionGroup, dataLocationGroup, usageRealGroup, modelSelectionGroup, migrateReliabilityGroup, migrateAsyncGroup, usagePageFreezeGroup, usageQueryGroup, backupListPerfGroup, replyTruncationGroup,
-  growthAuthorizationGroup,
-  summaryPhaseGroup,
+  growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup,
 ]

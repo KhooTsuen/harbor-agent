@@ -68,6 +68,25 @@ export function ExperienceRow({
             原因假设：{item.causeHypothesis}
           </p>
         ) : null}
+        {/*
+         * 为什么需要你决定（第一阶段）。理由由主进程算好（`triage.why`），
+         * 这里只显示 —— 前端不许自己推「这条重不重要」。
+         */}
+        {item.triage?.cls === 'needs_user' && item.triage.why ? (
+          <p
+            className="mt-1 break-words text-2xs leading-relaxed"
+            style={{ color: colorOf('warning') }}
+            data-experience-why="true"
+          >
+            需要你决定：{item.triage.why}
+          </p>
+        ) : null}
+        {/* 同一根因的复现：说清这条不是新问题，只是第 N 次出现 */}
+        {item.triage?.cls === 'duplicate' && item.triage.groupSize > 1 ? (
+          <p className="mt-0.5 text-2xs leading-relaxed text-fg-tertiary">
+            同一根因已有更早的记录（这一组共 {item.triage.groupSize} 条）
+          </p>
+        ) : null}
       </div>
 
       {/*
