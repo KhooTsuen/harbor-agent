@@ -33,6 +33,8 @@ const REG_KEY = 'HKCU\\SOFTWARE\\Microsoft\\Edge\\NativeMessagingHosts\\com.harb
 
 export async function run() {
   const E = require(join(ROOT, 'electron/core/edge-install.cjs'))
+/* 管道名判据要用它（edge-install 不导出 pipeName —— 那份唯一真相源在 ext-protocol） */
+const B = require(join(ROOT, 'electron/core/ext-protocol.cjs'))
   const manifest = JSON.parse(R('harbor-edge/extension/manifest.json'))
 
   /* ══════════════════════════════════════════════════════════════
@@ -72,7 +74,31 @@ export async function run() {
   check('★★ 没有 chcp（它往 stdout 写字，而 stdout 就是协议通道）', !/chcp/i.test(wrapper))
   check('★★ 有 @echo off（命令回显同样进 stdout）', wrapper.startsWith('@echo off'))
   check('★★ 设了 ELECTRON_RUN_AS_NODE=1（否则 Chromium 启动会污染帧头）', /set ELECTRON_RUN_AS_NODE=1/.test(wrapper))
-  check('★★ 数据根以反斜杠结尾（paths.cjs 的 realDataDir 靠它拼）', /set HARBOR_DATA_ROOT=E:\\data\\root\\/.test(wrapper))
+  /*
+   * ★ 2026-11-11 改口径（真机：Edge 侧栏一直显示「Harbor 没有在运行」）。
+   *
+   *   这条原来要求「数据根**以反斜杠结尾**」，理由是「paths.cjs 的 realDataDir 靠它拼」。
+   *   核过源码：**不成立** —— `realDataDir()` 是 `path.join(rootDir(), 'data')`，
+   *   自己算，不读 `HARBOR_DATA_ROOT`；host 侧读它只 `.trim()`，之后再按 exe 位置推。
+   *
+   *   而那个尾反斜杠**正是故障根因**：host 拿到的 dataDir 是 `...\data\`，
+   *   主进程算管道名用的是 `...\data`（`path.join` 不带尾分隔符），同一个目录两种
+   *   写法 → SHA-1 不同 → host 连到没人监听的管道 → ENOENT →「Harbor 没有在运行」。
+   *
+   *   所以现在**要求不带尾分隔符**，并且要求「带不带都必须算出同一个管道名」
+   *   （`pipeName()` 已做规范化，见 ext-protocol.cjs）。
+   */
+  check(
+    '★★ 数据根**不带**尾分隔符（带了会让 host 与主进程算出两个管道名）',
+    /set HARBOR_DATA_ROOT=E:\\data\\root\r?$/m.test(wrapper) &&
+      !/set HARBOR_DATA_ROOT=E:\\data\\root\\/.test(wrapper),
+    wrapper.split('\r\n').find((l) => l.startsWith('set HARBOR_DATA_ROOT=')) ?? '(没有这一行)',
+  )
+  check(
+    '★★★ 两种写法算出同一个管道名（同一个目录不许有两个名字）',
+    B.pipeName('E:\\data\\root') === B.pipeName('E:\\data\\root\\'),
+    `${B.pipeName('E:\\data\\root')} vs ${B.pipeName('E:\\data\\root\\')}`,
+  )
   check('★ 行尾是 CRLF（cmd 对裸 LF 不稳）', wrapper.includes('\r\n') && !/[^\r]\n/.test(wrapper))
 
   /* ══════════════════════════════════════════════════════════════

@@ -223,17 +223,15 @@ const TOKEN_FILE = 'ext-bridge.token'
 /** 数据根的环境变量名（由 harbor-host.cmd 用 %~dp0 传入） */
 const DATA_ENV = 'HARBOR_DATA_ROOT'
 
-/**
- * 管道名 —— **唯一真相源**。
- *
- * 为什么带 hash：同一台机器上可能有多个 Harbor 安装（不同 data 根），
- * 固定名字会互相串台。用 data 根路径的 hash 区分。
- *
- * @param {string} dataDir 数据根目录
- * @returns {string}
- */
+/** 管道名 —— **唯一真相源**。带 data 根 hash：同机多安装（不同 data 根）不串台。 */
 function pipeName(dataDir) {
-  const hash = crypto.createHash('sha1').update(String(dataDir ?? '')).digest('hex').slice(0, 12)
+  /* 进 hash 前去掉尾分隔符：主进程给 `...\data`、host 包装器给 `...\data\` —— 同一目录
+     两种写法会算出两个名字，host 于是连一个没人监听的管道、拿 ENOENT（2026-11-11 真机：
+     侧栏一直报「Harbor 没有在运行」，而 Harbor 明明开着）。
+     ⚠️ 别再加大小写归一：那会改变既有管道名，升级只更新一侧时立刻错位。 */
+  const raw = String(dataDir ?? '')
+  const normalized = raw.length > 3 ? raw.replace(/[\\/]+$/, '') : raw
+  const hash = crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12)
   return `${PIPE_PREFIX}${hash}`
 }
 

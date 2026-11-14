@@ -1,3 +1,26 @@
+## [未发布]
+
+### 修复：Edge 侧栏一直显示「Harbor 没有在运行」
+
+病：Harbor 明明开着（进程在、任务能跑），浏览器侧边栏却一直提示「Harbor 没有在运行（先启动 Harbor）」。
+
+根因是**管道名两侧算得不一样**。扩展桥的通道名由「数据根路径的 SHA-1 前 12 位」决定，而两侧传入的字符串形态不同：
+
+- 主进程侧：`path.join(root, 'data')` → `E:\Harbor\data`（无尾分隔符）
+- host 侧：包装器里写的是 `set HARBOR_DATA_ROOT=<数据根>\` → `E:\Harbor\data\`（**带尾反斜杠**）
+
+同一个目录、两种写法，hash 就不同 —— host 去连一个**没人监听**的管道，拿到 `ENOENT`，于是报「Harbor 没有在运行」。用户看到的是「明明开着却说没开」。
+
+- `electron/core/ext-protocol.cjs` 的 `pipeName()`：进 hash 前**先去掉尾部分隔符**。
+  这样「同一个目录只对应一个管道名」不再依赖调用方各自保证写法。
+  ⚠️ **刻意不做大小写归一**：那会改变既有管道名，让「已在运行的主进程」和「新编译的 host」错位（升级只更新一侧时立刻连不上）。只去尾分隔符是**零改名**修法 —— 无尾分隔符那种写法算出来的名字与历史完全一致，实测装机版仍是 `d99a100c3146`、开发版仍是 `823a5c6bb518`。
+- `electron/core/edge-install.cjs` 的 `wrapperText()`：不再往 `HARBOR_DATA_ROOT` 末尾补反斜杠，**从源头不制造这种差异**。
+- `scripts/selftest/groups/202-edge-install.mjs`：原来那条断言要求「数据根**以反斜杠结尾**」，理由写的是「paths.cjs 的 realDataDir 靠它拼」。核实后这个理由不成立 —— `realDataDir()` 是 `path.join(rootDir(), 'data')`，自己拼、不读环境变量；`ext-client` 读它只 `.trim()`。而尾反斜杠正是本次故障的根因，所以改断言（并新增「两种写法必须算出同一个管道名」）。
+
+另：`electron/core/codex-mcp-protocol.cjs` 里那份同名 `pipeName` 早就做了归一化，注释还记着 2026-10-17 踩过同一个坑 —— 说明这个坑在 MCP 那条通道修过，浏览器扩展这条当时漏了（硬约束 9：同一判据两处真相）。
+
+验证：内核自检 **7370 项 0 失败**；实测连上装机版管道 `\\.\pipe\harbor-ext-d99a100c3146` 并收到主进程回帧；重新安装宿主后包装器为 `set HARBOR_DATA_ROOT=E:\Harbor\data`（无尾分隔符）。
+
 ## [1.36.0-beta.2] — 2026-11-11
 
 ### 修复：真机验收脚本对齐原生对话流 DOM（验收可用性）

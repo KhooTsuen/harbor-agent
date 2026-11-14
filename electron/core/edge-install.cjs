@@ -103,7 +103,13 @@ function wrapperText({ dataDir, exe, script }) {
     'rem Pure ASCII is mandatory: cmd.exe reads .cmd as the OEM codepage.',
     'setlocal',
     'set ELECTRON_RUN_AS_NODE=1',
-    `set HARBOR_DATA_ROOT=${root}\\`,
+    /*
+     * ★ 2026-11-11：**不要**在末尾补反斜杠。这里原来是 `${root}\`，而主进程侧
+     *   算管道名用的是 `path.join(root,'data')`（无尾分隔符）—— 同一个目录两种写法，
+     *   SHA-1 不同 → host 连到没人监听的管道 → 侧栏报「Harbor 没有在运行」。
+     *   `pipeName()` 现在也会做规范化，但源头别再制造这种差异。
+     */
+    `set HARBOR_DATA_ROOT=${root}`,
     `"${exe}" "${script}"`,
     '',
   ].join('\r\n')
