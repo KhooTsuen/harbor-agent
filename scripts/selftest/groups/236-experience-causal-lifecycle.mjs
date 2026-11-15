@@ -6,7 +6,6 @@
  *   ⑥ 「归档」按钮实际发的是 reject
  *
  * 前半（①②③）在 `235-experience-causal-acceptance.mjs`。
- * 三条都**先把旧行为复现出来**（旧行为不成立时那条断言就是红的），再验证修好。
  */
 import { check, group } from '../harness.mjs'
 import { ROOT, join, readFileSync, require } from '../env.mjs'
@@ -265,8 +264,10 @@ export async function run() {
       projectId: 'p236',
       sessionId: CHAIN,
       opportunityId: 'call_236_c4',
-      /* ★ 显式声明「这个配置就是那条命令失败的依赖」：写配置文件与 `npm test` 的
-       * target 本来不同，只有这里明说才绑得上；不说就不算（不猜）。 */
+      /*
+       * ★ 显式声明「这个配置是那条命令失败的依赖」：target 不同，只有明说才绑得上。
+       * ⚠️ 测的是**判据**，不是生产接线（生产 run 记录无依赖字段，见 `239` ④ 守卫）。
+       */
       dependsOn: ['npm test --', 'npm test -- --ci'],
     })
     loop.observeRun({

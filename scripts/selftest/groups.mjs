@@ -240,6 +240,7 @@ import { run as experienceCausalAcceptanceGroup } from './groups/235-experience-
 import { run as experienceCausalLifecycleGroup } from './groups/236-experience-causal-lifecycle.mjs'
 import { run as experienceRepairAttributionGroup } from './groups/237-experience-repair-attribution.mjs'
 import { run as experienceLedgerFinishGroup } from './groups/238-experience-ledger-finish.mjs'
+import { run as experienceFailureIsolationGroup } from './groups/239-experience-failure-isolation.mjs'
 /* ★ 顺序即运行顺序，保持既有次序不动 */
 export const GROUPS = [
   basics, skillsMemory, fsSafety, reliability,
@@ -295,5 +296,5 @@ export const GROUPS = [
   experienceLeftoversUiGroup, edgeSidepanelHistoryGroup, edgeInstallGroup, edgeIngestNoteGroup, mcpRuntimeGateGroup, sensitiveGrantGroup, sensitiveGrantRecordGroup,
   memoryMetadataGroup, memoryDedupeScopeGroup, execParityGroup, llmAttributionGroup, edgeTargetGuardGroup, userGrantsGroup, contextIntegrityGroup, usageAccountingGroup, recallGroup, cardGrantGroup, growthRetentionGroup, dataLocationGroup, usageRealGroup, modelSelectionGroup, migrateReliabilityGroup, migrateAsyncGroup, usagePageFreezeGroup, usageQueryGroup, backupListPerfGroup, replyTruncationGroup,
   growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup, experienceMigrationRepairGroup, experienceIdentityGroup,
-  experienceCausalGroup, experienceCausalAcceptanceGroup, experienceCausalLifecycleGroup, experienceRepairAttributionGroup, experienceLedgerFinishGroup,
+  experienceCausalGroup, experienceCausalAcceptanceGroup, experienceCausalLifecycleGroup, experienceRepairAttributionGroup, experienceLedgerFinishGroup, experienceFailureIsolationGroup,
 ]

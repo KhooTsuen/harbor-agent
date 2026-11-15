@@ -236,55 +236,14 @@ export async function run() {
     )
   }
 
-  /* ══════════════════════════════════════════════════════════
-     ⑤ 失败后注入严格绑定 failureId
-     ══════════════════════════════════════════════════════════ */
-  group('修复归因 / ⑤ 失败后注入按 failureId 隔离')
-  clean()
-  {
-    const sid = 's237-g'
-    const rid = 'r237-g'
-    /* 先造两条候选（两种不同失败），都人工批准成 verified */
-    const mk = (tool, args, out) =>
-      loop.observeRun({
-        toolName: tool,
-        args,
-        ok: false,
-        failure: failOf(tool, out),
-        text: out,
-        workdir: SANDBOX,
-        projectId: 'p237',
-        sessionId: sid,
-        requestId: rid,
-      })
-    const a = mk('read_file', { path: `${DIR}/ga.txt` }, `错误：文件不存在：${DIR}/ga.txt`)
-    const b = mk('list_dir', { dir: `${DIR}/gb` }, '错误：目录不存在')
-    store.review(a.item.id, { action: 'approve', actionText: '先建 ga.txt 再读' })
-    store.review(b.item.id, { action: 'approve', actionText: '先建 gb 目录再列' })
-    check('（铺数据）两条都成了 verified', store.get(a.item.id)?.status === 'verified' && store.get(b.item.id)?.status === 'verified')
-
-    /* 让 gb 的失败后提示只绑到 gb 那条失败 */
-    const rid2 = 'r237-g2'
-    const f1 = doFail(sid, rid2, 'g1', 'list_dir', { dir: `${DIR}/gb` }, '错误：目录不存在')
-    check('（铺数据）建立一条待结算失败', f1.action === 'candidate' || f1.action === 'reproduced', String(f1.action))
-    const outs = loop.noteForFailure({
-      toolName: 'list_dir',
-      args: { dir: `${DIR}/gb` },
-      failure: failOf('list_dir', '错误：目录不存在'),
-      text: '错误：目录不存在',
-      projectId: 'p237',
-      sessionId: sid,
-    })
-    check('（铺数据）失败后给了提示', typeof outs === 'string')
-    const turn = causal.turnOf({ requestId: rid2, sessionId: sid })
-    const one = [...turn.failures.values()][0]
-    const bound = causal.injectedCandidates(turn, { failureId: String(one?.failureId ?? ''), at: Date.now() })
-    check(
-      '★★★ 这条失败只能认领它自己的那条经验（不串另一条）',
-      bound.every((x) => x.id !== a.item.id),
-      JSON.stringify(bound.map((x) => x.id)),
-    )
-  }
+  /*
+   * ⑤ 失败后注入按 failureId 隔离 —— 已拆到 `239-experience-failure-isolation.mjs`。
+   *
+   * 拆的理由是这一组的旧写法**假绿**：它调 `loop.noteForFailure()` 只拿提示文本、
+   * 从不登记，随后对一个可能为空的集合做 `every()` —— 空数组的 `every()` 恒为 true，
+   * 于是「一条都没登记」也能通过。隔离要证明的是**集合里到底有哪几条**，
+   * 那就必须走真实登记入口并逐条核对数量与 ID（见 239）。
+   */
 
   rmSync(workdir, { recursive: true, force: true })
   store.clear()

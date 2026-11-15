@@ -1,5 +1,76 @@
 ## [未发布]
 
+### 修复：失败后注入的 failureId 隔离与假绿测试
+
+第四轮验收实证了两个问题：一个是**真缺陷**（串账），一个是**测试假绿**（空集合替实现背书）。
+
+#### ① 失败后注入串账（真缺陷）
+
+`notePostFailureInjected()` 把「失败后才给模型看的经验」同时写进两处：
+
+- `turn.postFailure` —— 按 `failureId` 绑，正确；
+- 请求级公共 `turn.injected` —— 它的语义已经被钉成「**请求开始前**注入进提示段」，
+  是采用判定的依据。
+
+查询靠 `postFailure.get(failureId|id)` 来排除后者，可那批的键是 `A|id`：
+查 failure B 时键不存在 → 排除失效 → **属于 A 的建议被当成 `pre_request` 给了 B**。
+实证输出正是这样：
+
+    A 查询 → source: post_failure
+    B 查询 → source: pre_request   ← 串账
+    不传 failureId → source: pre_request   ← 同样错
+
+修法两条：
+
+1. **失败后注入只写 `postFailure`**，不再污染请求级公共集合。要统一视图（诊断 /
+   计数）就单独派生 —— `summaryOf` 多一个 `postFailure` 计数，`postFailureInjectedOf`
+   给出绑定明细，二者都不参与采用判据。
+2. **查询按 failureId 独立判来源**：请求前注入那一类不需要再「排掉失败后注入」
+   （它们现在根本不在同一个集合里）；`failureId` 为空时一条失败后注入都不给。
+
+`noteRecoveryAction` 的注入时刻改为从候选自带那份取（`injectedCandidates` 按来源
+分别给出了 `turn.injected` 或 `postFailure` 的时刻），回退到 `injectedAt` 只为兼容
+老调用方。
+
+#### ② 测试假绿（本来会一直通过）
+
+旧 `237` 的隔离用例只调 `loop.noteForFailure()` —— 那是**只返回提示文本**的函数，
+从不登记任何东西；随后对 `bound` 写 `bound.every(...)`。空数组的 `every()` 恒为
+true，于是「一条都没登记」也判通过。
+
+拆出新组 `239-experience-failure-isolation.mjs`，并把每条集合判据改成
+**同时钉数量与目标 ID**：走真实登记入口 `notePostFailureInjected`，先断言两条失败
+真实存在、`failureId` 不同、登记确实发生、`postFailure` 绑定数与 ID 精确对得上、
+查询结果非空，再断言 A/B 各自只能拿自己的、不传 `failureId` 拿不到、请求前注入仍可用。
+另有一条**专门复现本次缺陷**的回归：只给 A 登记，查 B 必须为空，且不得出现
+`source: pre_request`。
+
+#### ③ `dependsOn` 是**未接线能力**（如实降级）
+
+追查生产链路：`afterRun` 拿到的 `run` 记录只有 id/name/args/ok/output/ms/parallel/
+facts/error，`facts` 由 `tool-failure.factsOf` 只抽 exitCode/timedOut/aborted/
+systemCode —— **没有任何依赖关系字段**。所以「命令失败 → 改依赖配置 → 原命令通过」
+这条跨目标关系在生产里认不出来，结果是**保守拒绝**（宁可不算修复，也不猜）。
+
+不引入依赖图或事件系统；`experience-actions.cjs` 的文件头写明它是未接线能力，
+`236` ④ 明确标注「测的是判据，不是生产接线」，`239` ④ 加一条生产路径守卫：
+照生产样子调 `afterRun`（失败 → 写配置文件 → 原命令通过），断言**不计成修复、
+验证次数不涨**。哪天有人偷偷加了猜测逻辑，它会红。
+
+#### 验证
+
+- 定向 `235–239`：**109 项 0 失败**
+- 经验全组 `193–197 + 231–239`：**413 项 0 失败**
+- 全量自检：**7611 项 0 失败**（改前 7586，新增 25 项）
+- `tsc --noEmit` 0 错误；内核类型与基线一致（144 条，未新增）；行数 1727 文件全 ≤300；
+  内核 lint 无未定义标识符；prettier 通过
+
+#### 遗留（如实）
+
+- `dependsOn` 未接生产，跨目标修复链当前**不会被认成修复**（保守拒绝）。
+- 账本仍是进程内事实，跨重启不支持也没测。
+- 本轮未跑真机窗口 E2E；界面未改动。
+
 ### 修复：经验「修复动作」归因与执行期账本收尾
 
 第三轮独立审查又揪出五类问题。共同点：**判据抓住了「类别」，却没抓住「关联」** ——

@@ -69,31 +69,35 @@ function injectedCandidates(turn, args = null, scope = {}) {
   const failureId = String(scope.failureId ?? '')
   const now = Number(scope.at ?? Date.now())
   const out = []
-  const push = (id, source) => {
+  const push = (id, source, at) => {
     const item = store.get(id)
     if (!item) return
-    out.push({ id, recipeKey: recipe.fingerprintOf({ tool: item.tool, args }), source })
+    out.push({ id, recipeKey: recipe.fingerprintOf({ tool: item.tool, args }), source, at: Number(at ?? 0) })
   }
-  /* ① 请求开始前注入的：对本请求内任何失败都有效 */
-  for (const id of turn.injected.keys()) {
-    /* 失败后才注入的那批也在 `injected` 里（为计数用），这里排掉，只留请求前的 */
-    const post = turn.postFailure instanceof Map ? turn.postFailure.get(`${failureId}|${id}`) : null
-    const pre = Number(turn.injected.get(id)?.at ?? 0)
-    if (post && failureId) continue
-    if (!pre) continue
-    push(id, 'pre_request')
+  /*
+   * ① 请求开始前注入的：对本请求内任何失败都有效。
+   *    ★ 这里**不需要**再排掉失败后注入 —— 那批现在只进 `postFailure`（见
+   *    `notePostFailureInjected`）。旧实现要靠 `postFailure.get(failureId|id)`
+   *    排除，而查询别的 failureId 时那个键根本不存在 → 排除失效 → 串账。
+   */
+  for (const [id, entry] of turn.injected) {
+    const at = Number(entry?.at ?? 0)
+    if (!at) continue
+    push(id, 'pre_request', at)
   }
-  /* ② 绑定**当前失败**的失败后注入 —— 只在这一条失败上算 */
-  if (failureId && turn.postFailure instanceof Map) {
-    for (const one of turn.postFailure.values()) {
-      if (String(one?.failureId ?? '') !== failureId) continue
-      /* 注入必须早于动作（倒推不算） */
-      if (Number(one?.at ?? 0) > now) continue
-      const id = String(one?.id ?? '')
-      if (!id) continue
-      if (out.some((x) => x.id === id && x.source === 'post_failure')) continue
-      push(id, 'post_failure')
-    }
+  /*
+   * ② 绑定**当前失败**的失败后注入 —— 只在这一条失败上算。
+   *    `failureId` 为空时一条都不给：失败后的建议不能被冒充成请求前注入。
+   */
+  if (!failureId || !(turn.postFailure instanceof Map)) return out
+  for (const one of turn.postFailure.values()) {
+    if (String(one?.failureId ?? '') !== failureId) continue
+    /* 注入必须早于动作（倒推不算） */
+    if (Number(one?.at ?? 0) > now) continue
+    const id = String(one?.id ?? '')
+    if (!id) continue
+    if (out.some((x) => x.id === id && x.source === 'post_failure')) continue
+    push(id, 'post_failure', one?.at)
   }
   return out
 }

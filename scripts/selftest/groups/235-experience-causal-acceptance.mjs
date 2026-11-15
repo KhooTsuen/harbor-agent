@@ -243,7 +243,12 @@ export async function run() {
     const turn = causal.turnOf({ requestId: causal.currentRequest('s235-d'), sessionId: 's235-d' })
     check(
       '★★★ 这段提示里的经验已登记进本轮因果账本',
-      trace.summaryOf(turn).injected > 0,
+      /*
+       * ★ 第四轮验收：失败后注入现在只进 `postFailure`（按 failureId 绑），
+       *   不再写请求级公共 `injected` —— 那条公共集合的语义已钉成「请求开始前注入」。
+       *   所以这里查的是 `postFailure`，不是 `injected`。
+       */
+      trace.summaryOf(turn).postFailure > 0,
       JSON.stringify(trace.summaryOf(turn)),
     )
     const ones = [...turn.failures.values()]

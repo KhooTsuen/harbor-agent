@@ -105,10 +105,20 @@ function notePostFailureInjected(turn, input = {}) {
   const failureId = String(input.failureId ?? '')
   for (const id of ids) {
     /* ★ `id` 必须自己存一份：采用判定要按「哪条经验」取（缺口⑤） */
-    turn.postFailure.set(`${failureId}|${id}`, { at, failureId, id })
+    turn.postFailure.set(`${failureId}|${id}`, { at, failureId, id, reasons: input.reasons ?? [] })
   }
-  /* 同时记进普通注入账 —— 它确实被模型看见了（计数与诊断都要） */
-  trace.noteInjected(turn, ids, input.reasons)
+  /*
+   * ★ 第四轮验收：**绝不写 `turn.injected`**。
+   *
+   *   `turn.injected` 的语义已经钉死成「**请求开始前**注入进提示段的经验」——
+   *   它是采用判定的依据。以前这里顺手也写一份（理由：「它确实被模型看见了，
+   *   计数与诊断都要」），结果两个来源混成一个集合：查 failure B 时
+   *   `postFailure.get('B|ID')` 查不到（那批是 `A|ID`），排除逻辑失效，
+   *   属于 A 的经验就被当成 `pre_request` 返回给了 B —— 串账。
+   *
+   *   要统一视图（诊断 / 计数）就**单独派生**，见 `summaryOf` 与
+   *   `postFailureInjectedOf`：派生值只给看，不参与采用判据。
+   */
   return { recorded: ids.length, failureId }
 }
 
@@ -197,10 +207,14 @@ function pendingFailureCount() {
   return trace.pendingFailureCount()
 }
 
-/** 本轮失败后注入过哪些（诊断 / 自检用） */
+/** 本轮失败后注入过哪些（诊断 / 自检用 —— **派生视图**，不参与采用判据） */
 function postFailureInjectedOf(turn) {
   if (!turn || !(turn.postFailure instanceof Map)) return []
-  return [...turn.postFailure.values()].map((one) => ({ failureId: one.failureId, at: one.at }))
+  return [...turn.postFailure.values()].map((one) => ({
+    failureId: String(one.failureId ?? ''),
+    id: String(one.id ?? ''),
+    at: Number(one.at ?? 0),
+  }))
 }
 
 module.exports = {

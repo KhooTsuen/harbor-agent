@@ -141,7 +141,7 @@ function noteFailure(turn, input = {}) {
  * @param {{ tool?: string, args?: object|null, target?: string, recipeKey?: string,
  *           toolCallId?: string, at?: number, targetChanged?: boolean,
  *           dependsOn?: string[],
- *           candidates?: Array<{ id: string, recipeKey: string }> }} input
+ *           candidates?: Array<{ id: string, recipeKey: string, at?: number, source?: string }> }} input
  *   `candidates` = 本轮注入过的经验及其修法指纹（调用方从库取，这里不读盘）
  * @returns {{ adopted: boolean, experienceId: string, reason: string, action: object|null }}
  */
@@ -179,7 +179,12 @@ function noteRecoveryAction(turn, trace, input = {}) {
   for (const one of Array.isArray(input.candidates) ? input.candidates : []) {
     const id = String(one?.id ?? '')
     if (!id) continue
-    const injected = injectedAt(turn, id)
+    /*
+     * 注入时刻从候选自带那份取（`injectedCandidates` 已按来源分别给出：
+     * 请求前注入取 `turn.injected` 的时刻，失败后注入取 `postFailure` 的时刻）。
+     * 回退到 `injectedAt` 只为兼容不经过 `injectedCandidates` 的老调用方。
+     */
+    const injected = Number(one?.at ?? 0) || injectedAt(turn, id)
     if (!injected || injected > at) continue
     if (String(one?.recipeKey ?? '') !== recipeKey) continue
     trace.experienceId = id
@@ -231,10 +236,13 @@ function findAdoptedTrace(turn, input = {}) {
 
 /** 本轮账本的可读摘要（诊断 / 自检用；不含正文） */
 function summaryOf(turn) {
-  if (!turn) return { injected: 0, failures: 0, recovered: 0, adopted: 0, actions: 0 }
+  if (!turn) return { injected: 0, postFailure: 0, failures: 0, recovered: 0, adopted: 0, actions: 0 }
   const all = [...turn.failures.values()]
   return {
+    /* 请求开始前注入的（采用判据只认这一批 + 绑定本 failure 的那批） */
     injected: turn.injected.size,
+    /* 失败后注入的：**单独派生**，只给诊断看，不参与采用判据 */
+    postFailure: turn.postFailure instanceof Map ? turn.postFailure.size : 0,
     failures: all.length,
     adopted: all.filter((one) => one.adopted).length,
     recovered: all.filter((one) => one.outcome === OUTCOME.RECOVERED).length,
