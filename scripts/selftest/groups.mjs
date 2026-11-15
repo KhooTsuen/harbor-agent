@@ -241,8 +241,8 @@ import { run as experienceRepairAttributionGroup } from './groups/237-experience
 import { run as experienceLedgerFinishGroup } from './groups/238-experience-ledger-finish.mjs'
 import { run as experienceFailureIsolationGroup } from './groups/239-experience-failure-isolation.mjs'
 import { run as experienceInjectionTimeGroup } from './groups/240-experience-injection-time.mjs'
-/* ★ 顺序即运行顺序，保持既有次序不动 */
-export const GROUPS = [
+import { run as realExperienceGuardGroup } from './groups/241-real-experience-guard.mjs'
+/* ★ 顺序即运行顺序，保持既有次序不动 */export const GROUPS = [
   basics, skillsMemory, fsSafety, reliability,
   agentLoop, promptState, switchWiringGroup, roundTranscriptGroup,
   llmBody, limits, browser, plugins,
@@ -296,5 +296,5 @@ export const GROUPS = [
   experienceLeftoversUiGroup, edgeSidepanelHistoryGroup, edgeInstallGroup, edgeIngestNoteGroup, mcpRuntimeGateGroup, sensitiveGrantGroup, sensitiveGrantRecordGroup,
   memoryMetadataGroup, memoryDedupeScopeGroup, execParityGroup, llmAttributionGroup, edgeTargetGuardGroup, userGrantsGroup, contextIntegrityGroup, usageAccountingGroup, recallGroup, cardGrantGroup, growthRetentionGroup, dataLocationGroup, usageRealGroup, modelSelectionGroup, migrateReliabilityGroup, migrateAsyncGroup, usagePageFreezeGroup, usageQueryGroup, backupListPerfGroup, replyTruncationGroup,
   growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup, experienceMigrationRepairGroup, experienceIdentityGroup,
-  experienceCausalGroup, experienceCausalAcceptanceGroup, experienceCausalLifecycleGroup, experienceRepairAttributionGroup, experienceLedgerFinishGroup, experienceFailureIsolationGroup, experienceInjectionTimeGroup,
+  experienceCausalGroup, experienceCausalAcceptanceGroup, experienceCausalLifecycleGroup, experienceRepairAttributionGroup, experienceLedgerFinishGroup, experienceFailureIsolationGroup, experienceInjectionTimeGroup, realExperienceGuardGroup,
 ]

@@ -11,6 +11,7 @@ const path = require('node:path')
 const redact = require('./redact.cjs')
 const log = require('./log.cjs')
 const { writeAtomic, keepCorruptCopy } = require('./safe-write.cjs') /* 原子写 + 损坏留档（全内核唯一那份） */
+const ephemeral = require('./credentials-ephemeral.cjs') /* 进程内临时凭证：未设环境变量时全空 → 行为不变 */
 
 const FILE_NAME = 'credentials.json'
 let cache = null /* ref -> { value(明文或 base64), updatedAt } */
@@ -169,6 +170,8 @@ function decrypt(entry, fileBackend) {
 }
 /** 读一个密钥（读到的值会登记进脱敏模块） */
 function get(ref) {
+  const eph = ephemeral.get(ref) /* ★ 进程内凭证优先（验收注入）：没设时为空串 → 走原路径 */
+  if (eph) return eph
   const data = load()
   const entry = data.entries[String(ref)]
   if (!entry) return ''
@@ -185,6 +188,8 @@ function get(ref) {
 }
 
 function set(ref, plain) {
+  /* ★ 进程内凭证模式下一律拒写：验收过程绝不把 Key 落进任何文件（含凭证库） */
+  if (ephemeral.active()) throw new Error('进程内凭证模式：本次运行不允许写凭证库')
   const key = String(ref ?? '').trim()
   if (!key) throw new Error('缺 credentialRef')
   const value = String(plain ?? '')
@@ -219,6 +224,8 @@ function remove(ref) {
 }
 
 function has(ref) {
+  /* 进程内凭证也算「有」—— 否则界面/发请求前的检查会把验收当成「没填 Key」 */
+  if (ephemeral.has(ref)) return true
   return Boolean(load().entries[String(ref)])
 }
 

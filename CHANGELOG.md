@@ -1,5 +1,80 @@
 ## [未发布]
 
+### 功能：真实模型经验闭环验收工具（凭证只在进程内）
+
+第三阶段的验收卡在一个地方：要跑真实模型就得有 Key，而 Key 一个字都不许落进文件。
+`credentials.cjs` 只从 `<data>/credentials.json` 读，没有第二个入口 —— 于是
+「凭证只在进程内」在原代码下做不到。上一轮的做法（读真实凭证库 / 借 Dev 版的 /
+回退到用户设置）全部被否掉，这一轮改成**只在内存里**。
+
+#### ① 进程内凭证（唯一一处短路）
+
+新增 `electron/core/credentials-ephemeral.cjs`（99 行）：从
+`HARBOR_E2E_EPHEMERAL_CREDENTIALS`（JSON，`{ "<ref>": "<key>" }`）解析一次并缓存。
+
+三条纪律写进文件头：**不打印**（错误信息里连长度、前后缀都不许有）、
+**不落盘**（整个模块不 require fs）、**立刻 `redact.remember`**（万一别处拼进日志也会被打码）。
+
+`credentials.cjs` 接三处（共 +7 行）：
+- `get()`：进程内优先，没设时返回空串 → 原路径不变
+- `has()`：进程内也算「有」，否则发请求前会被当成「没填 Key」
+- `set()`：进程内模式下**直接抛** —— 验收过程绝不把 Key 写进任何文件
+
+为什么按 `ref` 而不是一个裸 Key：只替换这一个 ref，search / mcp 等其他 ref
+不受影响，也不会覆盖用户已存的任何东西。打包版里这个环境变量永远不会被设置，
+生产路径等于不存在。
+
+#### ② 验收工具进 Git（`tools/`，不再是 `tmp/`）
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `tools/e2e-real-experience.mjs` | 235 | 主入口：env → 每场景独立数据根 → 子进程 → 判据 → `finally` 清理 |
+| `tools/real-experience-harness.cjs` | 146 | 隔离数据根、最小 config、子进程、清理（只删本轮自己建的目录） |
+| `tools/real-experience-bootstrap.cjs` | 221 | 真跑 `loop.run`，只回结构化证据 |
+| `tools/real-experience-scenarios.cjs` | 234 | A/B/C/D 判据（纯函数，可离线重放） |
+
+**凭证契约**：`HARBOR_E2E_API_KEY`（必填）· `HARBOR_E2E_BASE_URL` ·
+`HARBOR_E2E_MODEL` · `HARBOR_E2E_PROVIDER`。缺 Key → `REAL_MODEL_NOT_RUN`，
+exit 2，**不读任何 Harbor 凭证文件**（不允许「回退去读用户真实库」）。
+
+**退出码契约**（脚本可编程判据）：`0` 通过 · `1` FAIL · `2` NOT_RUN ·
+`3` BLOCKED（baseUrl 指向本机等）· `4` 清理失败。
+
+#### ③ 证据等级五档，禁止混用
+
+`REAL_MODEL_PASS` / `SCRIPT_ONLY_PASS` / `NOT_RUN` / `BLOCKED` / `FAIL`。
+
+**场景 D 的天花板固定是 `SCRIPT_ONLY_PASS`** —— 它验的是「哪些经验进提示」，
+那发生在提示装配阶段、模型还没被调用。哪怕用真凭证也是这个等级，不许被读成
+「真实模型验过了」。代码里用 `ceiling` 表达，并有自检钉着。
+
+#### ④ 场景 C 改成结构化判据
+
+不看「最后有没有清账」，逐条钉 10 项：两个非空且不同的 `failureId`、A 的经验
+登记在 A 名下、查 B 拿不到 A（**尤其不得以 `pre_request` 身份出现**）、查 A 能拿到、
+B 的动作不给 A 的经验加验证、收尾后活跃账本与 pending 都为 0、没有无归属绑定。
+全部读 `postFailureInjectedOf` / `injectedCandidates({failureId})` / `activeTurnCount` /
+`pendingFailureCount` 这些公开诊断接口，不读内部 Map、不模糊匹配界面文案。
+
+#### 验证
+
+- `node tools/e2e-real-experience.mjs --selfcheck` → **11 项 0 失败**
+- 退出码契约（node 包装后）：**9 项 0 失败**（无 Key→2、本机 baseUrl→3、selfcheck→0、plan 不打印 Key）
+- 凭证卫生静态扫描：**16 项 0 失败**（无凭证形态字面量、无读写凭证文件的调用、git diff 干净、隔离目录无残留）
+- 新增自检 `241-real-experience-guard`：**24 项 0 失败**，进 `npm test`
+  （进程内凭证三性质 + 场景 C 脏/净两边都钉 + 场景 D 天花板 + 五等级独立）
+- 经验全组 `193–197 + 231–241`：**455 项 0 失败**
+
+#### 遗留（如实）
+
+- **真实模型 A/B/C 仍未跑**：`NOT_RUN`，缺临时环境变量。本轮按要求不调用模型。
+- **`bb6022f` 的模拟上游 16/16 只能算 `SCRIPT_ONLY_PASS`**，不是真实模型通过。
+- 场景 A/B/C 的**判据**已就绪并用脏/净两组证据双向验证过，但「真模型是否真的采纳
+  经验」仍无实证 —— 那要等环境变量设好后由 `--scenario all` 给出。
+- `dependsOn`（跨目标修复：改配置 → 原命令通过）依然是**未接线能力**，生产 `run`
+  记录里没有依赖字段，判据保守拒绝；`239` 的生产守卫钉着这个事实。
+
+
 ### 修：真机 E2E 剧本与当前因果判据对齐（暴露「跨目标不关联」是正确行为）
 
 `tools/e2e-experience-loop.mjs` 是条真机验收：真 Electron → 真界面 → 真工具执行 →
