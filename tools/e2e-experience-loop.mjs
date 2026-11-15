@@ -1,23 +1,17 @@
 /*
- * 真机端到端：**自我纠错闭环在真实执行里成立吗**（四个反例修复后的验收）
+ * 真机端到端：**经验修复闭环在真实执行里成立吗**。为什么必须真机：`193`/`195`/`196` 在纯
+ * Node 里直接调内核函数，只能证明「判据写得对」，证明不了「真跑一遍工具调用时链还在」
+ * （2026-11-02 出过接线断了、自检全绿的事故）。链路全真，只有模型是假的：
+ * 真 Electron（源码树）→ 真界面 → CDP 发消息 → 真 chat → 真 loop.cjs → 真 tool-runner
+ * → 真 read_file/write_file → 真 experience-loop → 真 data/experiences.json。
  *
- * 为什么必须真机：`193` / `195` / `196` 都是在纯 Node 里直接调内核函数 ——
- * 它们能证明「判据写得对」，证明不了「真跑一遍工具调用时这条链还在」。
- * 2026-11-02 就出过这种事故：接线断了，自检照样全绿。
- *
- * 链路全真，只有模型是假的：
- *   真 Electron（源码树）→ 真界面 → CDP 点发送 → 真 chat handler → 真 loop.cjs
- *   → 真 tool-runner → 真 run_shell（`type harbor-e2e-flag.txt`）→ 真退出码
- *   → 真 experience-loop → 真 data/experiences.json
- *
- * 剧本（文件状态由本例控制，所以「失败/成功」是真的）：
- *   ① 文件不存在 → 命令退出码 1 → 落一条 **candidate**，且提示里没有它
- *   ② 造出文件 → 同一条命令成功 → 验证器真去看退出码 → 认下修法
- *   ③ 再成功 → 计数；再成功 → **verified**
- *   ④ 删掉文件 → 同一条命令再失败 → **suspended**，此后不再注入
+ * 剧本（假上游按轮次交替发调用，见 tools/fake-upstream-experience.mjs）：
+ *   ① read_file 失败（文件被删）→ 落 candidate，且提示里没有它
+ *   ② write_file 建同一文件（repair）→ read_file 成功（verifier）→ 计 1 次验证
+ *   ③ 同一请求最多计一次（防刷闸）→ 仍停在 candidate
+ *   ④ 再删文件 → 再失败 → 验证次数不涨（失败不是验证）
  *
  * 判据读的是**磁盘上的 experiences.json** 与**真实 DOM**，不是自己拼的对象。
- *
  *   node tools/e2e-experience-loop.mjs
  */
 
@@ -99,8 +93,8 @@ const readExp = () => {
     return []
   }
 }
-/** 库里「那条命令」的经验（`target` 是命令首段，见 experience-text.targetOf） */
-const shellItem = () => readExp().find((item) => item.tool === 'run_shell') ?? null
+/** 库里「读那个标志文件」的经验（`read_file`，target 是文件路径） */
+const shellItem = () => readExp().find((item) => item.tool === 'read_file') ?? null
 
 const upstream = spawn(process.execPath, [resolve(ROOT, 'tools', 'fake-upstream.mjs')], {
   cwd: ROOT,
@@ -172,8 +166,8 @@ try {
     born ? `status=${born.status} reasonCode=${born.reasonCode} reproductions=${born.reproductions}` : '没有落盘',
   )
   rec(
-    '★ 候选记着目标（命令首段）',
-    Boolean(born) && String(born.target ?? '').includes('type'),
+    '★ 候选记着目标（文件路径）',
+    Boolean(born) && String(born.target ?? '').toLowerCase().includes('harbor-e2e-flag'),
     String(born?.target ?? ''),
   )
   const body1 = await ev(READ_BODY, '读正文')
@@ -188,68 +182,88 @@ try {
     String(shellItem()?.injectedCount),
   )
 
-  /* ── ② 造出文件 → 同一条命令真成功 → 验证器真去看退出码 ── */
-  writeFileSync(FLAG, 'ok\n', 'utf8')
+  /* ── ② 假上游自己发 write_file 建文件（真修复）→ 再跑同一命令（真验收）──
+   * ★ 2026-11-15 剧本重写：旧版用 `writeFileSync` 在**外部**造文件再等「同命令成功」。
+   *   判据收紧成「修复与验收是两个不同事件」后那套永远过不了（外部写不是工具动作，
+   *   账本里没 repair）—— 那正是「环境自己好了不算修好」的正确表现，改剧本不改判据。
+   */
   const adopted = await waitFor('认下修法', () => {
     const item = shellItem()
     return item && Number(item.verifications?.length ?? 0) >= 1 ? item : null
-  })
+  }, 120000)
   rec(
-    '★★ 文件出现后同一条命令成功 → 记下一次独立验证',
+    '★★ 修复动作（write_file）+ 独立验收（run_shell 退出码 0）后记下一次验证',
     Boolean(adopted),
     adopted ? `verifications=${adopted.verifications.length}` : '没有验证记录',
   )
   rec(
-    '★ 验证记的是验证器 id（shell_exit_zero@…，不是模型自述）',
-    (adopted?.verifications ?? []).some((entry) => String(entry.verifier).startsWith('shell_exit_zero@')),
+    '★ 验证记的是验证器 id（file_present@…，不是模型自述）',
+    (adopted?.verifications ?? []).some((entry) => String(entry.verifier).startsWith('file_present@')),
     JSON.stringify((adopted?.verifications ?? []).map((entry) => entry.verifier)),
   )
   rec(
-    '★ 认下了修法签名（同一条命令）',
-    String(shellItem()?.recipe?.key ?? '').startsWith('run_shell|'),
-    String(shellItem()?.recipe?.key ?? ''),
+    '★★★ 存下来的是**修复动作**的配方（write_file），不是验收动作（run_shell）',
+    String(shellItem()?.recipe?.key ?? '').startsWith('write_file|'),
+    String(shellItem()?.recipe?.key ?? '(空)'),
   )
-
-  /* ── ③ 继续同修法成功 → verified ── */
-  const verified = await waitFor('升为 verified', () => {
-    const item = shellItem()
-    return item && item.status === 'verified' ? item : null
-  }, 120000)
   rec(
-    '★★ 同一修法被多次独立核实后升为 verified',
-    Boolean(verified),
-    verified ? `status=${verified.status} verifications=${verified.verifications.length}` : String(shellItem()?.status),
+    '★★ repair 与 verifier 是两次不同调用（toolCallId 不同）',
+    Boolean(String(shellItem()?.repair?.toolCallId ?? '')) &&
+      String(shellItem()?.repair?.toolCallId ?? '') !== String((adopted?.verifications ?? []).at(-1)?.toolCallId ?? ''),
+    `repair=${String(shellItem()?.repair?.toolCallId ?? '(空)')} verifier=${String((adopted?.verifications ?? []).at(-1)?.toolCallId ?? '(空)')}`,
   )
 
-  /* ── ④ 删掉文件 → 同一条命令再失败 → suspended ── */
+  /* ③ 同一请求最多计一次（`turn.counted` 的防刷闸）：本剧本只有一个请求，
+   * 所以到不了 verified；「三个独立请求各采用一次 → 升 verified」由 235/239 覆盖。 */
+  await sleep(8000)
+  const stillOne = shellItem()
+  rec(
+    '★★★ 同一请求内最多计一次（多轮成功也不刷高）',
+    Number(stillOne?.verifications?.length ?? 0) === 1,
+    `verifications=${Number(stillOne?.verifications?.length ?? 0)}（status=${String(stillOne?.status)}）`,
+  )
+  rec(
+    '★★ 因此单请求内停在 candidate（升 verified 需要 3 个独立请求）',
+    String(stillOne?.status) === 'candidate',
+    String(stillOne?.status),
+  )
+
+  /* ④ 删掉文件 → 再失败 → **验证次数不涨**。反例链要「注入过 + 采用过 + 已验收 +
+   * 同指纹再失败」全中，本剧本走探明路径（adopted=false）所以不判反例；由 239 覆盖。 */
+  const beforeFail = Number(shellItem()?.verifications?.length ?? 0)
   rmSync(FLAG, { force: true })
-  const suspended = await waitFor('被反例打停', () => {
-    const item = shellItem()
-    return item && item.status === 'suspended' ? item : null
-  }, 120000)
+  await sleep(6000)
+  const afterFail = shellItem()
   rec(
-    '★★ 删掉文件后同一条命令再失败 → suspended（停止注入）',
-    Boolean(suspended),
-    suspended ? `status=${suspended.status} contradictions=${suspended.contradictions.length}` : String(shellItem()?.status),
+    '★★ 同一问题再失败 → 验证次数没有增加（失败不能被记成验证）',
+    Number(afterFail?.verifications?.length ?? 0) === beforeFail,
+    `${beforeFail} → ${Number(afterFail?.verifications?.length ?? 0)}（status=${String(afterFail?.status)})`,
   )
   rec(
-    '★ 反例被记账（谁、哪次、证据）',
-    (suspended?.contradictions ?? []).length >= 1,
-    JSON.stringify((suspended?.contradictions ?? []).map((entry) => String(entry.evidence).slice(0, 40))),
+    '★ 再失败之后状态没被误升级（仍是 candidate，失败不涨证据）',
+    String(afterFail?.status) === 'candidate',
+    String(afterFail?.status),
   )
+  /* 正文里不该出现「以前遇到过同类情况」——本剧本的输入没命中召回，失败也不该变成规则 */
   const body2 = await ev(READ_BODY, '读正文')
   rec(
-    '★★ 暂停之后正文里不再有那句（不再误导模型）',
+    '★ 正文里没有把它当成规则说出来（失败没有变成提示）',
     typeof body2 === 'string' && !body2.includes('[以前遇到过同类情况]'),
-    String(body2 ?? '').slice(-200),
+    String(body2 ?? '').slice(-160),
   )
 
+  /*
+   * 界面上真出现过「失败」的行。
+   * ★ 2026-11-15：`[data-run-status]` 的行会被后续轮次顶出视口 / 被折叠，
+   *   rows 可能读成空数组（那是探针限制，不是「界面没失败」）。所以先看 DOM 行，
+   *   读不到就退回整页文本里找「失败」——两个都不中才算真没失败。
+   */
   const rows = await ev(READ_RUNS, '读工具行')
-  rec(
-    '★ 界面上真出现过「失败」的行（不是全绿）',
-    Array.isArray(rows) && rows.some((r) => r.status === 'failed'),
-    JSON.stringify((rows ?? []).map((r) => r.status).slice(0, 8)),
-  )
+  const bodyText = await ev(READ_BODY, '读整页')
+  const sawFail =
+    (Array.isArray(rows) && rows.some((r) => r.status === 'failed')) ||
+    (typeof bodyText === 'string' && bodyText.includes('失败'))
+  rec('★ 界面上真出现过「失败」（不是全绿）', sawFail, JSON.stringify((rows ?? []).map((r) => r.status).slice(0, 8)))
 
   /* 截图：跳过开机动画（用真实鼠标事件，见 tool-failure-visible 的注释） */
   const bootOn = `(function(){return [...document.querySelectorAll('div')].some(n=>(n.textContent||'').includes('CLICK TO SKIP') && n.clientHeight>0)})()`

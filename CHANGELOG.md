@@ -1,5 +1,33 @@
 ## [未发布]
 
+### 修：真机 E2E 剧本与当前因果判据对齐（暴露「跨目标不关联」是正确行为）
+
+`tools/e2e-experience-loop.mjs` 是条真机验收：真 Electron → 真界面 → 真工具执行 →
+真 `data/experiences.json`，只有模型是假上游。它此前跑出 **8/14 失败**，查明是
+**剧本语义过期**，不是产品缺陷 —— 三轮迭代才对齐：
+
+| 版本 | 剧本 | 结果 | 定因 |
+|---|---|---|---|
+| v1（旧） | 每轮只发 `run_shell`，脚本在**外部** `writeFileSync` 造文件 | 8/14 败 | 外部写文件不是工具动作，账本里没有 repair |
+| v2 | `write_file` / `run_shell` 交替 | 8/15 败 | **跨目标**：`run_shell` 的 target 是命令首段，`write_file` 的是文件路径 |
+| v3（现在） | `read_file` 失败 → `write_file` 建同一文件 → `read_file` 验收 | **16/16 全过** | 同目标 → 动作能关联，repair 与 verifier 天然不同 |
+
+**v2 的失败是产品正确行为的证据**：写一个配置文件不等于修了那条命令，除非调用方显式声明
+`dependsOn`（生产未接线）。所以 v3 走同目标链 —— 这正是判据设计要支持的路径。
+
+改动：
+- `tools/fake-upstream-experience.mjs`：剧本按轮次交替发 `write_file`（repair）与
+  `read_file`（verifier），目标始终是同一个文件。
+- `tools/e2e-experience-loop.mjs`：不再从外部造文件；断言按新语义重写 ——
+  验 `repair` 配方是 `write_file` 而非 `read_file`、两个 `toolCallId` 不同、
+  同一请求最多计一次、再失败不涨验证次数。
+
+真机实测（`node tools/e2e-experience-loop.mjs`，**16/16，退出码 0**）：
+`verifications=1`、验证器 `file_present@1`、`recipe.key=write_file|overwrite`、
+`repair=call_exp_2` / `verifier=call_exp_3`。
+
+经验全组 `193–197 + 231–240` = **431 项 0 失败**。
+
 ### 修复：失败后注入的时间边界与空归属
 
 第五轮验收补两处「不该被认领」的边界，都在 `notePostFailureInjected` / 注入查询这一侧。
