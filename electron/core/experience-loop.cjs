@@ -1,23 +1,15 @@
 /**
  * 经验闭环：**观察 → 候选 → 独立验证 → 升级 → 反例暂停 → 按需注入**
  *
- * 这一层只做编排，所有判据都在别处：
- *   · 状态机 / 阈值 / 目标提取 → `experience-schema.cjs`（文本与特征 → `experience-text.cjs`）
- *   · 落盘 → `experience-store.cjs`（三道闸 → `experience-guard.cjs`）
- *   · 「算不算修法已验证」→ `experience-certify.cjs` + `experience-verify.cjs`
- *   · **因果归因**（注入过 / 采用 / 独立验收）→ `experience-causal.cjs`
- *   · 注入那一段 / 那一句 → `experience-inject.cjs`
+ * 这一层只做编排，判据都在别处：状态机 / 阈值 → `experience-schema`，落盘 →
+ * `experience-store`，修法已验证 → `experience-certify` + `experience-verify`，
+ * 因果归因（注入过 / 采用 / 独立验收）→ `experience-causal`，注入文本 → `experience-inject`。
  *
- * ── 三条入口，别混 ──
+ * 三条入口：`observeRun()`（每次工具调用后；失败记账、成功交给 causal 结算）、
+ * `observeUserCorrection()`（用户说「不对」→ 建候选，永不自动升级）、
+ * `sectionFor()` / `afterRun()`（生产路径的两个唯一入口）。
  *
- * 1. `observeRun()`：**每次工具调用结束后**调一次。失败 → 记恢复轨迹 / 精确反例 / 建候选；
- *    成功 → 交给 `experience-causal` 结算（**注入过 + 修法匹配 + 独立验收**才计数）。
- * 2. `observeUserCorrection()`：用户那句「不对」→ 建候选。**永不自动升级**（见 schema 白名单）。
- * 3. `sectionFor()` / `afterRun()`：生产路径的两个唯一入口
- *    （`loop-prompt` 每轮调前者，`tool-runner` 每次调用后调后者）。
- *
- * ── 为什么候选**一个都不进提示** ──
- * 这就是「失败不会直接变成规则」：candidate 只落盘、只积累证据，注入只认 `INJECTABLE`（只有 verified）。
+ * 候选**一个都不进提示**：这就是「失败不会直接变成规则」（注入只认 `INJECTABLE`）。
  */
 
 const schema = require('./experience-schema.cjs')
@@ -44,17 +36,10 @@ function sameSubject(feature) {
 /**
  * 用户纠正的**去重维度**：哪条对话 · 哪一句。
  *
- * ── 反例 4 治的是什么（用户 2026-11-02 原话）──
- * 「用户纠正的去重应按对话及具体消息识别，不能用进程级的『上一句文本』压掉
- *   另一条对话中的相同纠正。」
- *
- * 旧实现是 `let lastObservedText = ''` —— 一个**模块级变量**。A 对话里用户说
- * 「不对，用 ts」，B 对话里用户说了同样一句（完全合理：两个项目都这么纠正），
- * 因为进程里「上一句」还是那句话，B 的那次就被**静默扔掉**了，记都不记。
- *
- * 现在：去重键 = `sessionId|messageId`，只回答「这句用户消息我刚刚是不是已经
- * 处理过」这一个问题 —— 它只用于**挡住同一条消息在一次回合内的重复装配**
- * （提示装配会被多次调用）。没有任何跨对话的「上一句」记忆。
+ * ★ 反例 4（用户 2026-11-02 原话）：去重不能靠进程级的「上一句文本」——
+ *   A 对话说「不对，用 ts」之后，B 对话里的同一句会被静默扔掉。
+ *   现在键 = `sessionId|messageId`，只挡「同一条消息在一次回合内的重复装配」，
+ *   没有任何跨对话的「上一句」记忆。
  */
 function seenKey({ sessionId = '', messageId = '' }) {
   return `${String(sessionId ?? '')}|${String(messageId ?? '')}`
@@ -81,7 +66,7 @@ function markSeen(key) {
  *           projectId?: string, sessionId?: string, requestId?: string, phaseKey?: string,
  *           taskId?: string, retryOf?: string }} input
  * @returns {{ action: string, item?: object, promoted?: boolean, suspended?: boolean,
- *             reason?: string, causal?: boolean }}
+ *             reason?: string, causal?: boolean, failureId?: string }}
  *   `action` 只是给日志 / 自检看的：`candidate` / `reproduced` / `verified` /
  *   `promoted` / `suspended` / `dropped` / `adopted` / `none`
  *   `reason` 说明「这次成功为什么没算验证」（`no_verifier` 等，见 experience-certify）
@@ -107,7 +92,7 @@ function observeRun(input = {}) {
     /*
      * ① 先记**恢复轨迹**（第二阶段）。有了它，后续成功才谈得上「是不是修好了这一条」。
      */
-    const { turn, fp } = causal.noteFailure({ ...input, toolName, feature })
+    const { turn, fp, record } = causal.noteFailure({ ...input, toolName, feature })
 
     /*
      * ② **精确反例**（第二阶段第 8 条）：只有「注入过 + 采用过 + 已独立验收过 +
@@ -116,7 +101,7 @@ function observeRun(input = {}) {
      */
     const hit = causal.tryContradiction({ turn, fp, input: { ...input, feature } })
     if (hit.suspended) {
-      return { action: 'suspended', item: store.get(hit.experienceId), suspended: true }
+      return { action: 'suspended', item: store.get(hit.experienceId), suspended: true, failureId: record?.failureId ?? '' }
     }
 
     const added = store.addCandidate({
@@ -129,8 +114,14 @@ function observeRun(input = {}) {
       sessionId: input.sessionId ?? '',
     })
     /* ★ 脱敏失败 = 这条故意没记（只留不含原文的诊断，见 store.addCandidate） */
-    if (added.ok === false) return { action: 'dropped', reason: added.dropped }
-    return { action: added.reproduced ? 'reproduced' : 'candidate', item: added.item }
+    if (added.ok === false) {
+      return { action: 'dropped', reason: added.dropped, failureId: record?.failureId ?? '' }
+    }
+    return {
+      action: added.reproduced ? 'reproduced' : 'candidate',
+      item: added.item,
+      failureId: record?.failureId ?? '',
+    }
   }
 
   /*
@@ -184,17 +175,14 @@ function observeUserCorrection({ text = '', projectId = '', sessionId = '', mess
 }
 
 /**
- * 一次工具调用结束后的**唯一入口**（`tool-runner` 只调这一个）。
- *   · 更新经验库（`observeRun`）
- *   · 失败时按需取一句「以前遇到过同类情况」（只取相近的 verified）
+ * 一次工具调用结束后的**唯一入口**（`tool-runner` 只调这一个）：更新经验库 +
+ * 失败时取一句「以前遇到过同类情况」（只取相近的 verified）。
  *
- * ⚠️ **绝不抛异常**：它挂在每次工具调用后面，自己抛就把工具结果盖掉了
- *    （和 `error-observer` 同一条底线）。
+ * ⚠️ **绝不抛异常**：它挂在每次工具调用后面，自己抛就把工具结果盖掉了。
  *
- * @param {{ id?: string, name?: string, args?: object, ok?: boolean, output?: string,
- *           error?: object|null, facts?: object|null }} run  `tool-runner` 的那条记录
+ * @param {object} run `tool-runner` 的那条记录（id/name/args/ok/output/error/facts）
  * @param {{ projectId?: string, sessionId?: string, workdir?: string }} [ctx]
- * @returns {{ action: string, note: string, promoted?: boolean, suspended?: boolean, reason?: string }}
+ * @returns {{ action: string, note: string, reason?: string, injectedIds?: string[] }}
  */
 function afterRun(run, ctx = {}) {
   const empty = { action: 'none', note: '' }
@@ -217,17 +205,30 @@ function afterRun(run, ctx = {}) {
       /* 这几种都不给模型加话（`dropped` 连条目都没有；`adopted` 只是记下修法） */
       return { ...empty, action: result.action, reason: result.reason }
     }
-    const note =
+    const noted =
       run?.ok === true
-        ? ''
-        : inject.noteForFailure({
+        ? { text: '', ids: [], reasons: [], failureId: '' }
+        : inject.noteForFailureWithIds({
             toolName: String(run?.name ?? ''),
             args: run?.args ?? null,
             failure: run?.error ?? null,
             text: String(run?.output ?? ''),
             ...ctxOf,
           })
-    return { ...result, note }
+    /*
+     * ★ 缺口③：**这段提示确实要交给模型了**，才把经验登记进本轮因果账本。
+     *   绑到这次失败上（`failureId` 由 observeRun 刚建的那条轨迹给出），
+     *   这样「失败之后才注入的」与「失败之前就注入的」永远分得开。
+     */
+    if (noted.ids.length > 0) {
+      const turn = causal.turnOf({ ...ctxOf })
+      causal.notePostFailureInjected(turn, {
+        ids: noted.ids,
+        reasons: noted.reasons,
+        failureId: String(result.failureId ?? ''),
+      })
+    }
+    return { ...result, note: noted.text, injectedIds: noted.ids }
   } catch (error) {
     /* 绝不抛（底线），也不能一声不吭 —— 静默会让「真机上根本没接上」看不出来（2026-11-02 就是这样） */
     try {
@@ -254,11 +255,7 @@ function sectionFor({ userText = '', projectId = '', sessionId = '', messageId =
   const text = String(userText ?? '')
   try {
     if (text) {
-      /*
-       * 去重只针对**同一条用户消息**（对话 + 消息 id）。没有 messageId 时
-       * （老调用方 / 自检）就不去重 —— 宁可多观察一次，也不能把另一条对话里
-       * 的相同纠正静默丢掉（反例 4）。
-       */
+      /* 去重只针对同一条用户消息；没有 messageId 就不去重（宁可多观察一次，反例 4） */
       const key = messageId ? seenKey({ sessionId, messageId }) : ''
       if (!key || markSeen(key)) observeUserCorrection({ text, projectId, sessionId, messageId })
     }

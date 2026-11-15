@@ -25,10 +25,11 @@
  */
 const schema = require('./experience-schema.cjs')
 const file = require('./experience-store-file.cjs')
+const archiver = require('./experience-archive.cjs')
 const log = require('./log.cjs')
 
 /** 动作名（别在别处写字面量） */
-const ACTION = { APPROVE: 'approve', REJECT: 'reject', RESTORE: 'restore', AMEND: 'amend' }
+const ACTION = { APPROVE: 'approve', REJECT: 'reject', RESTORE: 'restore', AMEND: 'amend', ARCHIVE: 'archive' }
 
 /** 人写的做法最长多少字（进提示，不能长） */
 const MAX_ACTION_TEXT = 120
@@ -100,7 +101,8 @@ function blockReason(item, action) {
  *
  * @param {string} id
  * @param {{ action?: string, actionText?: string, note?: string, at?: number }} input
- * @returns {{ ok: boolean, item?: object, error?: string, reason?: string }}
+ * @returns {{ ok: boolean, item?: object, error?: string, reason?: string,
+ *             archived?: boolean, skipped?: boolean }}
  *   `reason` 是机器可读的原因：`needs_action` / `no_such_item` / `blocked`
  */
 function review(id, input = {}) {
@@ -108,13 +110,37 @@ function review(id, input = {}) {
   const at = Number(input.at) || Date.now()
   const actionText = String(input.actionText ?? '').trim().slice(0, MAX_ACTION_TEXT)
   const note = String(input.note ?? '').trim().slice(0, MAX_NOTE)
-  if (![ACTION.APPROVE, ACTION.REJECT, ACTION.RESTORE, ACTION.AMEND].includes(action)) {
+  if (![ACTION.APPROVE, ACTION.REJECT, ACTION.RESTORE, ACTION.AMEND, ACTION.ARCHIVE].includes(action)) {
     return { ok: false, error: `不认识的审批动作：${action || '（空）'}`, reason: 'bad_action' }
   }
 
   const data = file.load()
   const item = data.items.find((entry) => entry.id === String(id ?? ''))
   if (!item) return { ok: false, error: '经验不存在（可能已被清理）', reason: 'no_such_item' }
+
+  /*
+   * ★ **归档**（缺口⑥）：真的写进 `experiences-archive.jsonl`，成功之后才从活跃库移除。
+   *
+   * 为什么不能用 `reject` 冒充：两者的意图完全不同 ——
+   *   · 驳回 = 「这条建议不对」（留一条 rejected 在库里当历史）
+   *   · 归档 = 「这条不用管了」（离开活跃库，进历史入口可查）
+   * 旧实现按钮写「归档」、发的是 reject，于是「已归档」这个数字（读归档文件）永远不动。
+   *
+   * 纪律：归档失败 → **一条都不删**（宁留活跃库，不丢数据）；重试不重复追加（batchId）。
+   */
+  if (action === ACTION.ARCHIVE) {
+    const batchId = `user-archive-${String(item.id ?? '')}`
+    const res = archiver.archive([item], 'user-archive', batchId)
+    if (!res.ok) {
+      return { ok: false, error: `归档写入失败，条目仍留在库里：${res.error}`, reason: 'archive_failed', item }
+    }
+    data.items = data.items.filter((entry) => entry.id !== item.id)
+    file.persist(data)
+    writeAudit({ id: item.id, action, from: item.status, to: 'archived', tool: item.tool, category: item.category })
+    log.info(`经验审批：归档 ${item.id}（已写归档 ${res.skipped ? '（本批已写过）' : '成功'}）`)
+    return { ok: true, item, archived: true, skipped: res.skipped }
+  }
+
   const blocked = blockReason(item, action)
   if (blocked) return { ok: false, error: blocked, reason: 'blocked', item }
 

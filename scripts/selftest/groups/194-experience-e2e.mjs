@@ -75,23 +75,19 @@ export async function run() {
   check('★ 候选落盘了（domain=file）', born?.status === 'candidate' && born?.domain === 'file', JSON.stringify({ status: born?.status, domain: born?.domain }))
 
   /*
-   * 把文件真的建出来，再真读三次。
-   * ★ 第二阶段口径：每次成功都必须是**独立请求里「注入 → 失败 → 采用 → 验收」**的
-   *   完整回合。同一请求连读三次只算一次（那正是要防的刷次数），所以每轮各用一个
-   *   新会话/请求，并在读之前先造一次真实失败。
+   * 三个**独立请求**，每个都是完整的真实回合：
+   *   `sectionFor` 让提示真的带上这条经验 → 失败 → `write_file` 修好 → `read_file` 验收。
+   * ★ 全部走生产入口（`executeToolCalls` 与 `sectionFor`），不再手工注入 / 手工加计数。
    */
-  const kit = await import('../lib/experience-causal-kit.mjs')
-  kit.resetCausal(ROOT)
   for (const n of [1, 2, 3]) {
     const sid = `selftest-194-r${n}`
-    const ctx = kit.armTurn({ root: ROOT, sessionId: sid, requestId: `req_194_${n}`, ids: [born.id] })
-    /* 先删掉文件造真实失败（建立恢复轨迹） */
+    experience.sectionFor({ userText: `错误：文件不存在：${rel}`, sessionId: sid, messageId: `m194-${n}` })
     rmSync(target, { force: true })
     const before = await runOne(`call_194_pre${n}`, 'read_file', { path: rel }, sid)
     check(`第 ${n} 个回合先真失败了一次`, before.ok === false, before.text.slice(0, 60))
-    /* 修好环境（把文件建回来）—— 这就是真实的「恢复动作」 */
-    writeFileSync(target, 'line one\n', 'utf8')
-    kit.noteMiddleAction(ctx)
+    /* 修复动作：真调 `write_file` 工具（不是外部改盘） */
+    const fixed = await runOne(`call_194_fix${n}`, 'write_file', { path: rel, content: 'line one\n' }, sid)
+    check(`第 ${n} 个回合的修复动作真写成了`, fixed.ok === true, fixed.text.slice(0, 60))
     const read = await runOne(`call_194_ok${n}`, 'read_file', { path: rel }, sid)
     check(`第 ${n} 个独立回合真读成功`, read.ok === true, read.text.slice(0, 60))
   }
@@ -130,11 +126,25 @@ export async function run() {
     String(store.get(born.id)?.status),
   )
 
-  /* 同一个目标再失败 → 反例 → 暂停（必须与「注入过并采用」的那一轮同会话同请求） */
+  /*
+   * 同一个目标再失败 → 反例 → 暂停。
+   *
+   * ★ 时序要求（真实链路）：反例只能针对**已验证且真的被注入过**的经验。
+   *   前 3 轮开始时它还是 candidate（candidate 永不注入），所以第 3 轮那次
+   *   是「探明」而不是「采用」。这里先补第 4 轮：此时它已是 verified，
+   *   `sectionFor` 能真正注入 → 失败 → 修复 → 验收（采用），再让同一问题失败。
+   */
+  const round4Sid = 'selftest-194-r4'
+  experience.sectionFor({ userText: `错误：文件不存在：${rel}`, sessionId: round4Sid, messageId: 'm194-4' })
   rmSync(target, { force: true })
-  const contraSid = 'selftest-194-r3'
-  kit.armTurn({ root: ROOT, sessionId: contraSid, requestId: 'req_194_3', ids: [born.id] })
-  const contradicted = await runOne('call_194_f3', 'read_file', { path: rel }, contraSid)
+  await runOne('call_194_pre4', 'read_file', { path: rel }, round4Sid)
+  await runOne('call_194_fix4', 'write_file', { path: rel, content: 'line one\n' }, round4Sid)
+  const adopt4 = await runOne('call_194_ok4', 'read_file', { path: rel }, round4Sid)
+  check('★ 第 4 轮（verified 已注入）真读成功', adopt4.ok === true, adopt4.text.slice(0, 60))
+  /* 同一会话同一条消息 → 同一请求账本；再让同一问题失败 */
+  rmSync(target, { force: true })
+  experience.sectionFor({ userText: `错误：文件不存在：${rel}`, sessionId: round4Sid, messageId: 'm194-4' })
+  const contradicted = await runOne('call_194_f3', 'read_file', { path: rel }, round4Sid)
   check('★ 同一个文件又读不到（真失败）', contradicted.ok === false)
   check(
     '★★ 立刻 suspended（出现有力反例就停止使用）',

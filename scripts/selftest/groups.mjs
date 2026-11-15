@@ -1,7 +1,6 @@
 /**
- * 自检分组清单（从 selftest.mjs 抽出来的）
- *
- * 加新组：这里 import 一行 + GROUPS 加一项；顺序即运行顺序，**别顺手重排**（组间不共享状态）。
+ * 自检分组清单（从 selftest.mjs 抽出来的）：加新组 = 这里 import 一行 + GROUPS 加一项；
+ * 顺序即运行顺序，**别顺手重排**（组间不共享状态）。
  */
 
 import { run as basics } from './groups/01-basics.mjs'
@@ -240,6 +239,8 @@ import { run as experienceMigrationRepairGroup } from './groups/232-experience-m
 import { run as experienceIdentityGroup } from './groups/233-experience-identity.mjs'
 import { run as experienceTriageGroup } from './groups/231-experience-triage.mjs'
 import { run as experienceCausalGroup } from './groups/234-experience-causal.mjs'
+import { run as experienceCausalAcceptanceGroup } from './groups/235-experience-causal-acceptance.mjs'
+import { run as experienceCausalLifecycleGroup } from './groups/236-experience-causal-lifecycle.mjs'
 /* ★ 顺序即运行顺序，保持既有次序不动 */
 export const GROUPS = [
   basics, skillsMemory, fsSafety, reliability,
@@ -292,8 +293,8 @@ export const GROUPS = [
   preWriteGateGroup, toolFailureFactGroup, projectMemoryAttributionGroup,
   experienceLifecycleGroup, experienceE2EGroup, experienceCounterexampleGroup, experienceCounterexampleBGroup,
   experienceApprovalGroup, uiSelectorsGroup, experienceApprovalUiGroup, experienceLeftoversGroup,
-  experienceLeftoversUiGroup, edgeSidepanelHistoryGroup, edgeInstallGroup, edgeIngestNoteGroup,
-  mcpRuntimeGateGroup, sensitiveGrantGroup, sensitiveGrantRecordGroup,
+  experienceLeftoversUiGroup, edgeSidepanelHistoryGroup, edgeInstallGroup, edgeIngestNoteGroup, mcpRuntimeGateGroup, sensitiveGrantGroup, sensitiveGrantRecordGroup,
   memoryMetadataGroup, memoryDedupeScopeGroup, execParityGroup, llmAttributionGroup, edgeTargetGuardGroup, userGrantsGroup, contextIntegrityGroup, usageAccountingGroup, recallGroup, cardGrantGroup, growthRetentionGroup, dataLocationGroup, usageRealGroup, modelSelectionGroup, migrateReliabilityGroup, migrateAsyncGroup, usagePageFreezeGroup, usageQueryGroup, backupListPerfGroup, replyTruncationGroup,
-  growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup, experienceMigrationRepairGroup, experienceIdentityGroup, experienceCausalGroup,
+  growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup, experienceMigrationRepairGroup, experienceIdentityGroup,
+  experienceCausalGroup, experienceCausalAcceptanceGroup, experienceCausalLifecycleGroup,
 ]

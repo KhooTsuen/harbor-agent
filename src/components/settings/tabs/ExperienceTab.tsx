@@ -90,7 +90,7 @@ export function ExperienceTab() {
 
   async function act(
     item: ExperienceItem,
-    action: 'approve' | 'reject' | 'restore' | 'amend' | 'goto_lead',
+    action: 'approve' | 'reject' | 'restore' | 'amend' | 'archive' | 'goto_lead',
   ) {
     /*
      * 「看那一条」是**纯导航**，不落任何状态变化（duplicate 不该在重复项上做决定）：
@@ -125,7 +125,9 @@ export function ExperienceTab() {
           ? '已恢复'
           : action === 'amend'
             ? '做法已改'
-            : '已批准'
+            : action === 'archive'
+              ? '已归档（可在归档里查）'
+              : '已批准'
     showToast('success', done, item.triggerText.slice(0, 40))
     setDrafts((prev) => {
       const next = { ...prev }

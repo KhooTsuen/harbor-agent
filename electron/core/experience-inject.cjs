@@ -82,23 +82,47 @@ function buildSectionWithIds({ userText = '', projectId = '', sessionId = '' } =
  *     换个文件、换个页面也算 —— 否则「上次这么绕开的」永远帮不到下一次。
  *   所以这里**不**再做 `sameTarget` 过滤。
  *
+ * ★ 第二轮验收缺口③：它同时返回**实际注入了哪几条**（`ids`）与**对应的失败**（`failureId`）。
+ *   只更新全局 `injectedCount` 是不够的 —— 那是计数，不是身份，采用判定无从谈起。
+ *   调用方（`afterRun`）在确认这段提示真的交给模型之后，才把它们登记进因果账本。
+ *
  * @param {{ toolName?: string, args?: object|null, failure?: object|null, text?: string,
- *           projectId?: string, sessionId?: string }} input
+ *           projectId?: string, sessionId?: string, failureId?: string }} input
+ * @returns {{ text: string, ids: string[], reasons: string[], failureId: string }}
  */
-function noteForFailure({ toolName = '', args = null, failure = null, text = '', projectId = '', sessionId = '' } = {}) {
+function noteForFailureWithIds({
+  toolName = '',
+  args = null,
+  failure = null,
+  text = '',
+  projectId = '',
+  sessionId = '',
+  failureId = '',
+} = {}) {
   const picked = match.pick({
     facts: match.factsOfFailure({ tool: toolName, failure, text, args }),
     projectId,
     sessionId,
     threshold: 0.5,
   })
-  if (picked.length === 0) return ''
+  if (picked.length === 0) return { text: '', ids: [], reasons: [], failureId: String(failureId ?? '') }
+  const ids = picked.map((entry) => entry.item.id)
   try {
-    store.touchInjected(picked.map((entry) => entry.item.id))
+    store.touchInjected(ids)
   } catch {
     /* 同上 */
   }
-  return ['[以前遇到过同类情况]', ...picked.map((entry) => lineOf(entry))].join('\n')
+  return {
+    text: ['[以前遇到过同类情况]', ...picked.map((entry) => lineOf(entry))].join('\n'),
+    ids,
+    reasons: picked.map((entry) => (entry.reasons ?? []).join('、')),
+    failureId: String(failureId ?? ''),
+  }
 }
 
-module.exports = { lineOf, buildSection, buildSectionWithIds, noteForFailure }
+/** 只要正文的老入口（调用方不必一次改完） */
+function noteForFailure(input = {}) {
+  return noteForFailureWithIds(input).text
+}
+
+module.exports = { lineOf, buildSection, buildSectionWithIds, noteForFailure, noteForFailureWithIds }

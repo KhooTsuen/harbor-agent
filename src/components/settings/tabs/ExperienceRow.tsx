@@ -33,7 +33,7 @@ export interface ExperienceRowProps {
   /** 这一条是否正在「改做法」 */
   editing: boolean
   onStartEdit: () => void
-  onAct: (action: 'approve' | 'reject' | 'restore' | 'amend' | 'goto_lead') => void
+  onAct: (action: 'approve' | 'reject' | 'restore' | 'amend' | 'archive' | 'goto_lead') => void
 }
 
 export function ExperienceRow({
@@ -170,7 +170,7 @@ export function ExperienceRow({
               variant="ghost"
               size="sm"
               icon={<Trash2 size={12} />}
-              onClick={() => onAct('reject')}
+              onClick={() => onAct('archive')}
               aria-label="归档这条经验"
             >
               归档

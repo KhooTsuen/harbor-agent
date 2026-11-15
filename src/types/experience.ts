@@ -165,7 +165,7 @@ export interface ExperienceStats {
  *   · `reject`   → rejected（终点）
  *   · `amend`    **不碰状态**，只改「注入时说的那句话」
  */
-export type ExperienceAction = 'approve' | 'reject' | 'restore' | 'amend'
+export type ExperienceAction = 'approve' | 'reject' | 'restore' | 'amend' | 'archive'
 
 /** 挂在 `window.workbench` 上的那几个方法（backend.ts 通过 extends 合回去） */
 export interface ExperienceBridge {

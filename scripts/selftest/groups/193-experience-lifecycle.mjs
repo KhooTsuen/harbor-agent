@@ -17,7 +17,7 @@
  * 这里只管「判据本身对不对」。
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join as nodeJoin } from 'node:path'
 
 import { check, group } from '../harness.mjs'
@@ -31,6 +31,7 @@ export async function run() {
   const match = require(join(ROOT, 'electron/core/experience-match.cjs'))
   const loop = require(join(ROOT, 'electron/core/experience-loop.cjs'))
   const failure = require(join(ROOT, 'electron/core/tool-failure.cjs'))
+  const guard = require(join(ROOT, 'electron/core/experience-guard.cjs'))
 
   /* 每条自检从空库开始 —— 上一组写进来的东西不该影响这一组 */
   store.clear()
@@ -92,33 +93,36 @@ export async function run() {
   check('★ 复现之后仍然是 candidate（复现不证明修法正确）', again.item?.status === 'candidate')
   check('库里只有一条（没有因为复现而膨胀）', store.load().items.length === 1)
 
-  /* ── ④ 独立验证：先认修法，之后同修法的独立成功才计数 ── */
+  /* ── ④ 独立验证：**走真实链路**（注入 → 失败 → 修复动作 → 独立验收）── */
   group('经验生命周期 / ④ 独立验证计数（先认修法，同一次重试不算）')
   const id = born.item.id
   /*
-   * 2026-11-02 语义收紧（反例 1）：第一次成功**同时认下「用的是哪套做法」并计入验证**
-   * —— 它被验证器独立核实过；但之后只有**同一套做法**的成功才算，换做法一律不算。
-   * 以前是「任何 ok=true 都算」，那才是把巧合当证据。
+   * ★ 两条纯函数判据留在这里（它们没有接线，测的就是判据本身）：
+   *   同一执行机会不重复计数、换做法不算 —— 这是 `recordVerification` 的两道闸。
+   *   其余断言全部走生产入口，不再手工记账（第二轮验收纪律）。
    */
-  const adopt = store.recordVerification(id, {
-    opportunityId: 'call_x',
-    evidence: 'read_file 成功读出 a.txt',
-    recipeKey: 'read_file',
-  })
-  check('★ 第一次成功认下修法（adopted）', adopt.ok === true && adopt.adopted === true)
-  check('它就记了 1 次验证（这一次被独立观察核实过）', store.get(id)?.verifications.length === 1)
-  const other = store.recordVerification(id, { opportunityId: 'call_w', evidence: '换个命令', recipeKey: 'run_shell|dir' })
-  check('★ 换了做法的成功**不算**这条修法的验证', other.ok === false, String(other.error))
-  const dup = store.recordVerification(id, { opportunityId: 'call_x', evidence: 'read_file ok', recipeKey: 'read_file' })
-  check('★ 同一个 opportunityId 第二次**不计数**（自动重试成功不算独立验证）', dup.ok === false)
-  store.recordVerification(id, { opportunityId: 'call_y', evidence: 'read_file ok', recipeKey: 'read_file' })
-  check('两次同修法成功还不够（阈值 3）', store.get(id)?.status === 'candidate' && schema.VERIFY_THRESHOLD === 3)
-  const third = store.recordVerification(id, {
-    opportunityId: 'call_z',
-    evidence: 'read_file 成功读出 a.txt',
-    recipeKey: 'read_file',
-  })
-  check('★ 第三次同修法成功升级为 verified', third.promoted === true && store.get(id)?.status === 'verified')
+  check('★ 同一个 opportunityId 不重复计数（自动重试不算独立验证）', schema.isIndependent([{ opportunityId: 'x' }], 'x') === false)
+  check('★ 换做法的成功不算', guard.recipeState({ recipe: { key: 'read_file|inspect_first' } }, 'browse|a.com|/x') === 'different')
+  mkdirSync(nodeJoin(SANDBOX, LONG), { recursive: true })
+  const at = () => nodeJoin(SANDBOX, LONG, 'a.txt')
+  const readFail = (sid, ob) =>
+    loop.observeRun({ toolName: 'read_file', args: { path: `${LONG}/a.txt` }, ok: false, failure: failFact, text: '错误：文件不存在：selftest-193/a.txt', workdir: SANDBOX, sessionId: sid, opportunityId: ob })
+  const readOk = (sid, ob) =>
+    loop.observeRun({ toolName: 'read_file', args: { path: `${LONG}/a.txt` }, ok: true, text: '配置文件内容', workdir: SANDBOX, sessionId: sid, opportunityId: ob })
+  /** 一个完整回合：注入 → 失败 → 写文件（修复动作）→ 读成功（验收） */
+  const round = (sid, tag) => {
+    loop.sectionFor({ userText: `错误：文件不存在：${LONG}/a.txt`, sessionId: sid, messageId: `m193-${tag}` })
+    rmSync(at(), { force: true })
+    readFail(sid, `${tag}f`)
+    writeFileSync(at(), 'content\n', 'utf8')
+    loop.observeRun({ toolName: 'write_file', args: { path: `${LONG}/a.txt`, content: 'content\n' }, ok: true, text: '已写入', workdir: SANDBOX, sessionId: sid, opportunityId: `${tag}fix` })
+    return readOk(sid, `${tag}o`)
+  }
+  round('s193-r1', 'r1')
+  round('s193-r2', 'r2')
+  check('两次同修法独立成功还不够（阈值 3）', store.get(id)?.status === 'candidate' && schema.VERIFY_THRESHOLD === 3, String(store.get(id)?.status))
+  round('s193-r3', 'r3')
+  check('★ 第三次同修法独立成功升级为 verified', store.get(id)?.status === 'verified', String(store.get(id)?.status))
   check(
     '升级历史留了痕（「为什么开始注入」查得到）',
     (store.get(id)?.history ?? []).some((h) => h.to === 'verified'),
@@ -127,42 +131,24 @@ export async function run() {
   check(
     '★ 升级后它**进得了**提示（用户复述同一情形时按需召回）',
     recalledSection.includes('已验证的经验') && recalledSection.includes('文件不存在'),
-    recalledSection.slice(0, 160),
+    recalledSection.slice(0, 120),
   )
 
-  /* ── ⑤ 反例：注入过 + 采用过 + 同问题再失败 → 暂停。
-     ★ 旧用例直接构造 verified 就喂同比失败，证明不了因果（没注入没采用都不算反例）。 */
+  /* ── ⑤ 反例：**注入过 + 采用过 + 同问题再失败** → 暂停（全走生产入口）── */
   group('经验生命周期 / ⑤ 出现反例立刻暂停')
-  const kit = await import('../lib/experience-causal-kit.mjs')
-  kit.resetCausal(ROOT)
-  const ctx = kit.armTurn({ root: ROOT, requestId: 'req_193_contra', ids: [id] })
-  /* 验证器要当场看到目标 —— 先把文件真建出来 */
-  mkdirSync(nodeJoin(SANDBOX, LONG), { recursive: true })
-  writeFileSync(nodeJoin(SANDBOX, LONG, 'a.txt'), 'content\n', 'utf8')
-  const contraRun = (ob) =>
-    loop.observeRun({
-      toolName: 'read_file',
-      args: { path: `${LONG}/a.txt` },
-      ok: false,
-      failure: failFact,
-      text: '错误：文件不存在：selftest-193/a.txt',
-      sessionId: ctx.sessionId,
-      requestId: ctx.requestId,
-      opportunityId: ob,
-    })
-  contraRun('call_193_c1') /* 建立轨迹 */
-  kit.noteMiddleAction(ctx)
-  loop.observeRun({
+  round('s193-c1', 'c1') /* 真实回合：建立「注入 → 采用 → 验收」的轨迹 */
+  /* 同一会话里再让同一问题失败 → 这才是精确反例 */
+  rmSync(at(), { force: true })
+  const bad = loop.observeRun({
     toolName: 'read_file',
     args: { path: `${LONG}/a.txt` },
-    ok: true,
-    text: '配置文件内容',
+    ok: false,
+    failure: failFact,
+    text: '错误：文件不存在：selftest-193/a.txt',
     workdir: SANDBOX,
-    sessionId: ctx.sessionId,
-    requestId: ctx.requestId,
-    opportunityId: 'call_193_c2',
+    sessionId: 's193-c1',
+    opportunityId: 'c1again',
   })
-  const bad = contraRun('call_193_c3') /* 同一问题再失败 = 精确反例 */
   check('★ 反例被识别（不是又建一个候选）', bad.action === 'suspended' && bad.suspended === true)
   check('状态变成 suspended', store.get(id)?.status === 'suspended')
   check('反例被记账（谁、哪次、证据）', (store.get(id)?.contradictions ?? []).length === 1)

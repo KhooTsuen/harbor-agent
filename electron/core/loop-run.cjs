@@ -220,6 +220,24 @@ async function run(options) {
       log.warn(`任务没跑完：${error instanceof Error ? error.message : error}`)
     }
     throw error
+  } finally {
+    /*
+     * ★ 经验账本的**真实出口**（第二轮验收缺口⑤）：无论正常结束、用户停止、
+     *   暂停、超时、轮数耗尽、上游截断还是异常，**都在这里收尾**。
+     *
+     * 顺序不可换：先把还没结算的恢复轨迹按 `interrupted` 收掉（不能算恢复成功），
+     * 再清账本。只导出 `endRequest` 而不调用 = 没有（旧实现就是这样，账本会一直涨）。
+     *
+     * 失败不抛：收尾自己挂了不能盖住原本的返回值 / 异常。
+     */
+    try {
+      require('./experience-causal.cjs').finishRequest({
+        sessionId: String(options.sessionId ?? ''),
+        taskId: String(task.id ?? ''),
+      })
+    } catch (err) {
+      log.warn(`经验账本收尾失败（不影响结果）：${err instanceof Error ? err.message : err}`)
+    }
   }
 }
 

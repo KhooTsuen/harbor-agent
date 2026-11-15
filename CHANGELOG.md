@@ -1,5 +1,99 @@
 ## [未发布]
 
+### 修复：经验因果归因的第二轮验收缺口（六项）
+
+第二轮独立审查揪出六处「链路上跑不通」的问题。它们的共同点是：**判据函数看起来都对，
+但生产入口没把该传的东西传下去**，或者传下去的形状对不上。全部修掉，并把这些断言
+从「手工改内部字段」改成**只走公开生产入口**。
+
+#### ① 候选永远无法自动验证（指纹与目标两侧对不上）
+
+- `trace.noteFailure` 建的轨迹**没有 `target` 字段**，而 `candidateForFailure` 拿
+  `item.target !== pending.target` 比对 —— 恒不相等，候选永远认不回来。
+  现在轨迹存归一化 `target`。
+- 失败指纹读 `feature.text`，而**持久化条目里叫 `triggerText`**。同一件事
+  「写进去时」和「拿出来比时」算出两个值。现在两处读同一对字段别名，
+  **一个函数算两边**（`experience-attribution.fingerprintOfFailure`）。
+- candidate 不再靠「伪装成被注入」升级：走**探明路径**（同一失败身份 → 明确修复动作 →
+  独立验收），verified 才走**采用路径**（额外要求本请求确实注入过）。
+
+#### ② 任意中间动作都能冒充「采用」
+
+旧实现在最后一次成功时才算修复动作，于是「随便读个文件 → 原命令成功」也算采用。
+
+- 新增 `experience-actions.cjs`：**每个动作都记进序列**（工具 / 目标 / 参数形状 /
+  recipe / toolCallId / 顺序 / 目标是否真变了）。
+- 「谁是真修复动作」由 `pickRepair` 判，**验收那一次永远被排除**。
+- 跨工具动作只当修复证据，**不结算轨迹**（`isVerifierOf`）：否则
+  「`run_shell` 挂了 → `write_file` 补配置 → 再跑通过」里，写文件那一步就把轨迹用掉了，
+  后面真正的验收找不到 pending，`fixToolCallId` 永远是空。
+- `certifySuccess` **有副作用**（内部会记账），改成**先判资格再去核验证**：
+  没有独立修复动作就一个字节都不写。
+
+#### ③ 失败后注入的经验没有进因果账本
+
+`noteForFailure` 只更新全局 `injectedCount`（那是计数，不是身份）。现在它返回
+`{ text, ids, reasons, failureId }`，`afterRun` 在**确认这段提示真的交给模型之后**才
+登记进账本，并**绑到对应 failureId**。失败后才注入的**不能倒推**成「失败前就采用过」。
+
+#### ④ 迁移时 verified 可能被 candidate 吞掉
+
+旧实现先按 `createdAt` 排，最老的 candidate 抢到宿主位，随后 `merge(candidate, verified)`
+把人工批准的条目当成「被并入的」，而 `merge` 不提升状态 → **状态被降级**。
+
+- 宿主选择提到合并**之前**：有 verified 的组，宿主必须是 verified；
+  多个 verified 时做法一致的当宿主，冲突的各自留下。
+- 新增 `canAbsorb`：candidate 只能并入 verified，verified **不得**并入 candidate。
+- 合并保留 `approval` / `recommendedAction` / `recipe` / `verifications` /
+  `contradictions` / `history` / `validatorId+version` / 注入统计。
+
+#### ⑤ 请求结束 / 中断 / 清理没有接生产出口
+
+`endRequest` / `endTurn` 只存在于导出里，生产代码一次都没调。
+
+- 新增 `causal.finishRequest()`：**先把 pending 轨迹结算成 `interrupted`，再清账本**。
+- `loop-run.cjs` 的两个真实出口（正常返回 / 异常抛出）都调它。
+- 中断前的动作一律不算成功验证。
+
+#### ⑥「归档」按钮实际发的是 `reject`
+
+界面写「归档」，`onAct` 发的却是 `reject`，于是「已归档 N 条」这个读归档文件的数字
+**永远不会增加**。现在是真的归档：
+
+- `experience-approve` 新增 `ARCHIVE` 动作：**先成功写进归档文件，再从活跃库移除**；
+  归档失败一条都不删（`ok:false` 原样上报）。
+- UI / IPC / 审计 / 活跃状态 / 归档统计五处口径一致；前端不再发 `reject`。
+
+#### 测试：全部改成走生产入口
+
+`193 / 194 / 195 / 234 / 235` 里凡是「手工改内部字段」的写法全部删除：
+`armTurn(ids)` 手写注入、`noteMiddleAction` 手工加计数、`one.adopted = true`、
+`recordVerification` 直接造 verified、`writeFileSync` 代替工具动作 —— 这些状态
+**在生产里不可能出现**，靠它们证明不了接线通。
+
+现在统一走：`loop.sectionFor`（真注入）→ `loop.observeRun` 失败 → `write_file` 工具
+真写盘（修复动作）→ `read_file` 成功（验收）→ 结算。
+
+新增 `235-experience-causal-acceptance`（①②③）与 `236-experience-causal-lifecycle`
+（④⑤⑥）两组，共 87 条断言。
+
+**验证数字**
+
+- 经验全组 `193–197 + 231–236`：**338 项 0 失败**
+- 内核自检 `lint-kernel`：483 个 `.cjs`，0 个未定义标识符
+- 内核类型基线：144 条，与基线一致（只许下调）
+- 前端 `tsc` 0 错误、`eslint` 0 error（6 个既有 warning）、`prettier` 通过
+- 行长：全部 ≤ 300（`experience-causal` 拆出 `experience-attribution` 后 287 行）
+
+**已知遗留（如实列出）**
+
+- 真机 E2E 用的是自检 `194` 的真实工具调用链，**没有**起真窗口跑 `tools/e2e-*.mjs`。
+- 真实模型（会真的"看懂"经验并按建议改做法）没有验过 —— 本轮全部用固定脚本模拟动作。
+- 跨重启：账本是进程内的，重启后 pending 轨迹消失（这是设计，不是缺陷），但
+  「重启前采用过、重启后验收」这种跨进程因果**不支持**，也没有测试覆盖。
+- 无法可靠归因的工具类别：`browse` / `edge_*` / `search_web` / `download` / `memory_*`
+  没有可信验证器，一律 `no_verifier`，永远停在 candidate（刻意留白）。
+
 ### 功能：经验系统第二阶段 —— 真实因果归因（只有「被采用 + 独立验收」才计数）
 
 **病**：旧口径是「库里有同工具同目标的候选 + 这次成功被验证器认可 → 验证次数 +1」，

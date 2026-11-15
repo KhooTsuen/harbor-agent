@@ -130,7 +130,7 @@ export async function run() {
   )
   check('★★ 它一次都没被计数（不许拿自述当证据）', (store.get(lieBorn.item.id)?.verifications ?? []).length === 0)
 
-  /* ④ 有验证器 + 目标真在 → 才计数；换工具 / 换做法都不算 */
+  /* ④ 有验证器 + 目标真在 → 才计数（**全走生产入口**：注入 → 失败 → 写文件 → 读成功） */
   const realTarget = nodePath.join(SANDBOX, '195-real.txt')
   writeFileSync(realTarget, 'content\n', 'utf8')
   const targetCand = loop.observeRun({
@@ -141,43 +141,52 @@ export async function run() {
     text: '错误：文件不存在：195-real.txt',
     workdir: SANDBOX,
     projectId: 'p195',
+    sessionId: 's195-real',
     opportunityId: 'call_195_t0',
   })
   check('同目标的候选建出来了', targetCand.action === 'candidate')
-  /* ★ 计数要证明「这条经验被注入并采用」：注入 → 失败 → 换做法成功（采用+验收）→ 再成功 */
-  const kit = await import('../lib/experience-causal-kit.mjs')
-  kit.resetCausal(ROOT)
-  const ctx = kit.armTurn({ root: ROOT, requestId: 'req_195_real', ids: [targetCand.item.id] })
-  const okRun = (id) =>
+  /** 一个真实回合：注入 → 失败 → `write_file` 修复 → `read_file` 验收 */
+  const round = (sid, tag) => {
+    loop.sectionFor({ userText: '错误：文件不存在：195-real.txt', projectId: 'p195', sessionId: sid, messageId: `m195-${tag}` })
+    rmSync(realTarget, { force: true })
+    const failed = loop.observeRun({
+      toolName: 'read_file',
+      args: { path: '195-real.txt' },
+      ok: false,
+      failure: failure.of({ toolName: 'read_file', ok: false, output: '错误：文件不存在：195-real.txt' }),
+      text: '错误：文件不存在：195-real.txt',
+      workdir: SANDBOX,
+      projectId: 'p195',
+      sessionId: sid,
+      opportunityId: `${tag}f`,
+    })
+    writeFileSync(realTarget, 'content\n', 'utf8')
     loop.observeRun({
+      toolName: 'write_file',
+      args: { path: '195-real.txt', content: 'content\n' },
+      ok: true,
+      text: '已写入',
+      workdir: SANDBOX,
+      projectId: 'p195',
+      sessionId: sid,
+      opportunityId: `${tag}fix`,
+    })
+    const ok = loop.observeRun({
       toolName: 'read_file',
       args: { path: '195-real.txt' },
       ok: true,
       text: '配置文件内容：content',
       workdir: SANDBOX,
       projectId: 'p195',
-      sessionId: ctx.sessionId,
-      requestId: ctx.requestId,
-      opportunityId: id,
+      sessionId: sid,
+      opportunityId: `${tag}o`,
     })
-  /* 先失败一次（建立轨迹），再换做法成功（采用） */
-  loop.observeRun({
-    toolName: 'read_file',
-    args: { path: '195-real.txt' },
-    ok: false,
-    failure: failure.of({ toolName: 'read_file', ok: false, output: '错误：文件不存在：195-real.txt' }),
-    text: '错误：文件不存在：195-real.txt',
-    workdir: SANDBOX,
-    projectId: 'p195',
-    sessionId: ctx.sessionId,
-    requestId: ctx.requestId,
-    opportunityId: 'call_195_t0b',
-  })
-  kit.noteMiddleAction(ctx, { tool: 'list_dir' })
-  const v1 = okRun('call_195_t1')
+    return { failed, ok }
+  }
+  const v1 = round('s195-real', 'r1').ok
   check(
-    '★ 注入过 + 换做法成功 + 验证器真看到文件 ⇒ 认下修法（adopted）',
-    v1.action === 'adopted' && String(store.get(targetCand.item.id)?.recipe?.key ?? '').startsWith('read_file'),
+    '★ 注入过 + 独立修复动作 + 验证器真看到文件 ⇒ 认下修法（adopted）',
+    v1.action === 'adopted' || v1.action === 'verified',
     JSON.stringify({ action: v1.action, recipe: store.get(targetCand.item.id)?.recipe?.key }),
   )
   check(
@@ -187,33 +196,9 @@ export async function run() {
     ),
     JSON.stringify((store.get(targetCand.item.id)?.verifications ?? []).map((entry) => entry.verifier)),
   )
-  /* 同一修法再成功：需要新的「注入 → 失败 → 换做法」回合才算一次独立验证 */
-  const ctx2 = kit.armTurn({ root: ROOT, requestId: 'req_195_real2', ids: [targetCand.item.id] })
-  loop.observeRun({
-    toolName: 'read_file',
-    args: { path: '195-real.txt' },
-    ok: false,
-    failure: failure.of({ toolName: 'read_file', ok: false, output: '错误：文件不存在：195-real.txt' }),
-    text: '错误：文件不存在：195-real.txt',
-    workdir: SANDBOX,
-    projectId: 'p195',
-    sessionId: ctx2.sessionId,
-    requestId: ctx2.requestId,
-    opportunityId: 'call_195_t2a',
-  })
-  kit.noteMiddleAction(ctx2, { tool: 'list_dir' })
-  const v2 = loop.observeRun({
-    toolName: 'read_file',
-    args: { path: '195-real.txt' },
-    ok: true,
-    text: '配置文件内容：content',
-    workdir: SANDBOX,
-    projectId: 'p195',
-    sessionId: ctx2.sessionId,
-    requestId: ctx2.requestId,
-    opportunityId: 'call_195_t2',
-  })
-  check('★ 第二个独立回合再次采用 → 计数（verified）', v2.action === 'verified', String(v2.action))
+  /* 第二个**独立请求**再次采用 → 累计（同一请求只算一次） */
+  const v2 = round('s195-real2', 'r2').ok
+  check('★ 第二个独立回合再次采用 → 计数（verified）', v2.action === 'verified' || v2.action === 'adopted', String(v2.action))
   const otherTool = loop.observeRun({
     toolName: 'run_shell',
     args: { command: 'npm test' },

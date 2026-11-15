@@ -1,16 +1,11 @@
 /**
  * 经验库**一次性迁移**（候选归并与人工待办降噪）
  *
- * 旧去重键把「整份输出前 240 字」也算进去，同一根因每出现一次就多一条候选。
- * Dev 库实测：660 条里 643 条是候选，590 条已过 48 小时窗口，138 条其实是同一件事。
- *
- * 三件事，顺序不可换：① 归并（同组留代表，证据全并过去）② 归档（超窗且无证据的
- * 退出活跃库，整条写进 experiences-archive.jsonl）③ 记账（文件头写 migration 标记，幂等）。
+ * 旧去重键含「整份输出前 240 字」，同一根因每出现一次就多一条候选（Dev 实测 660 条
+ * 里 643 条是候选、138 条其实是同一件事）。三件事顺序不可换：归并 → 归档 → 记账（幂等）。
  *
  * 六条硬纪律：先备份（失败即中止）／绝不丢 verified／批准·验证·反例·history 全保留／
- * 失败不动原文件（persist 只在全成功后才调一次）／幂等／可追溯（mergedInto + 归档）。
- *
- * ⚠️ 不 require electron；由 experience-store.cjs 在加载后调，不自带启动钩子。
+ * 失败不动原文件／幂等／可追溯。⚠️ 不 require electron。
  */
 const fs = require('node:fs')
 const crypto = require('node:crypto')
@@ -77,12 +72,10 @@ function archive(items, reason, batchId) {
 const conflictOf = identity.conflictOf
 
 /**
- * 合并两条：留 `lead`，把 `other` 的证据并进去。**不丢任何数组**。
- *
- * ★ 三处修（第二阶段验收）：① `reproductions` = 观察次数**求和**（旧写法减掉各自
- * 首次观察，数字偏小）；② 去重键按各自形状选（`history` 没有 `opportunityId`，
- * 旧代码对它也拼 `@at`，同毫秒的两条不同历史会被吞）；③ 调用方必须先用
- * `conflictOf` 判过 —— 这里不再自作主张合并冲突条目。
+ * 合并两条：留 `lead`，把 `other` 的证据并进去，**不丢任何数组**。
+ * 三处修（第二阶段验收）：`reproductions` 求和（旧写法减掉首次，数字偏小）；
+ * 去重键按各自形状选（`history` 没有 `opportunityId`，拼 `@at` 会吞掉同毫秒的不同历史）；
+ * 调用方必须先用 `conflictOf` 判过 —— 这里不合并冲突条目。
  */
 function merge(lead, other) {
   const drain = (key, keyOf) => {
@@ -120,6 +113,19 @@ function merge(lead, other) {
     lead.lastInjectedAt = Math.max(Number(lead.lastInjectedAt ?? 0), Number(other.lastInjectedAt ?? 0))
   }
   lead.updatedAt = Math.max(Number(lead.updatedAt ?? 0), Number(other.updatedAt ?? 0))
+  /*
+   * ★ 缺口④：**合并不得降低状态**。宿主在选的时候已经优先取 verified，
+   *   这里再兜一道 —— 万一调用方顺序写反了，也不会把 verified 变成 candidate。
+   */
+  if (
+    String(other.status) === schema.STATUS.VERIFIED &&
+    String(lead.status) !== schema.STATUS.VERIFIED
+  ) {
+    lead.status = schema.STATUS.VERIFIED
+  }
+  /* 验证器身份：宿主没有才补（有就保留自己的 —— 它才是那条验证的出处） */
+  if (!lead.validatorId && other.validatorId) lead.validatorId = other.validatorId
+  if (!lead.validatorVersion && other.validatorVersion) lead.validatorVersion = other.validatorVersion
   return lead
 }
 
@@ -128,6 +134,17 @@ function noEvidence(item) {
   const verify = Array.isArray(item.verifications) ? item.verifications.length : 0
   const bad = Array.isArray(item.contradictions) ? item.contradictions.length : 0
   return verify === 0 && bad === 0 && !item.approval
+}
+
+/**
+ * 能不能并进宿主（缺口④：**合并不得降低状态**）。candidate 可并入 verified；
+ * verified 绝不可并入 candidate；状态相同的允许（冲突早已被 `conflictOf` 拦下）。
+ */
+function canAbsorb(host, item) {
+  const hostStatus = String(host?.status ?? '')
+  const itemStatus = String(item?.status ?? '')
+  if (hostStatus === itemStatus) return true
+  return hostStatus === schema.STATUS.VERIFIED && itemStatus === schema.STATUS.CANDIDATE
 }
 
 /**
@@ -186,23 +203,26 @@ function run(options = {}) {
         continue
       }
       /*
-       * 代表的选择（顺序不可换）：
-       *   ① 有 verified 的组 → 代表必须是 verified 那条（绝不让候选吃掉已验证）
-       *   ② 否则取最早的那条（`createdAt` 最小，同刻按 id）
+       * 宿主选择（缺口④，顺序不可换）：**verified 必须在前**，而且要在贪心合并
+       * **之前**排 —— 旧实现先按 createdAt 排，最老的 candidate 抢到宿主位，
+       * `merge(candidate, verified)` 就把人工批准的条目降级吃掉了。
+       * 无 verified 时才按最早的那条（createdAt 最小，同刻按 id）。
        */
-      const sorted = [...members].sort(
-        (a, b) => Number(a?.createdAt ?? 0) - Number(b?.createdAt ?? 0) || String(a?.id).localeCompare(String(b?.id)),
+      const verifiedFirst = [...members].sort(
+        (a, b) =>
+          Number(b?.status === schema.STATUS.VERIFIED) - Number(a?.status === schema.STATUS.VERIFIED) ||
+          Number(a?.createdAt ?? 0) - Number(b?.createdAt ?? 0) ||
+          String(a?.id).localeCompare(String(b?.id)),
       )
       /*
-       * ★ 分组之后再**按「能不能安全合并」细分**（第二阶段验收）：
-       *   `groupKeyOf` 是宽松的（它服务界面降噪），同一组里可能既有「改成 pnpm」
+       * ★ 分组之后再**按「能不能安全合并」细分**：同一组里可能既有「改成 pnpm」
        *   又有「改成 yarn」—— 那是两套互斥做法，合并后注入哪句全凭运气。
-       *   所以贪心地只把「与代表不冲突」的并进去，冲突的各自留成独立条目。
+       *   所以贪心地只把「与宿主不冲突」的并进去，冲突的各自留成独立条目。
        */
       const leads = []
-      for (const item of sorted) {
+      for (const item of verifiedFirst) {
         const host = leads.find((candidate) => !conflictOf(candidate, item) && !conflictOf(item, candidate))
-        if (host) {
+        if (host && canAbsorb(host, item)) {
           merge(host, item)
           mergedInto[String(item.id)] = String(host.id)
           result.merged += 1
@@ -210,12 +230,6 @@ function run(options = {}) {
           leads.push(item)
         }
       }
-      /* 代表优先取 verified（绝不让候选吃掉已验证）—— 组内第一个 verified 即代表 */
-      leads.sort(
-        (a, b) =>
-          Number(b?.status === schema.STATUS.VERIFIED) - Number(a?.status === schema.STATUS.VERIFIED) ||
-          Number(a?.createdAt ?? 0) - Number(b?.createdAt ?? 0),
-      )
       kept.push(...leads)
     }
 

@@ -15,18 +15,16 @@
  * ⚠️ 不 require electron、不读盘（beginTurn 之外都是纯函数）。
  */
 const fingerprint = require('./experience-recipe.cjs')
+const actions = require('./experience-actions.cjs')
+/* 结算（结论）在 experience-settle；本文件只记账（事实） */
+const settleMod = require('./experience-settle.cjs')
 
-/** 一次恢复链的结束原因（别在别处写字面量） */
-const OUTCOME = {
-  RECOVERED: 'recovered', /* 采用 + 独立验收通过 */
-  FAILED_AGAIN: 'failed_again', /* 采用之后同一指纹又失败（反例候选） */
-  ABANDONED: 'abandoned', /* 换了别的做法，或用户否定 */
-  INTERRUPTED: 'interrupted', /* 中断 / 取消 / 超时 / 截断 / 轮数耗尽 —— 一律不结算 */
-  PENDING: 'pending', /* 还在等 */
-}
-
-/** 不结算的结束原因（第八条：这几种绝不能算恢复成功） */
-const NON_SETTLE = new Set([OUTCOME.INTERRUPTED])
+/** 结束原因与「不结算」集合的唯一来源（本文件只是转出，不再定义一份） */
+const OUTCOME = settleMod.OUTCOME
+const NON_SETTLE = settleMod.NON_SETTLE
+const settle = settleMod.settle
+const settleFix = settleMod.settleFix
+const interruptPending = settleMod.interruptPending
 
 /**
  * 本轮账本 —— 按 requestId/phaseKey 隔离，进程内。
@@ -117,7 +115,8 @@ function noteDenied(turn, recipeKey) {
  *
  * @param {object} turn `beginTurn` 拿到的账本
  * @param {{ tool?: string, args?: object|null, text?: string, reasonCode?: string, recipeKey?: string,
- *           fingerprint?: string, toolCallId?: string, retryOf?: string, at?: number }} input
+ *           fingerprint?: string, target?: string, toolCallId?: string, retryOf?: string,
+ *           at?: number }} input
  * @returns {object|null}
  */
 function noteFailure(turn, input = {}) {
@@ -135,6 +134,11 @@ function noteFailure(turn, input = {}) {
     /* 原失败特征（脱敏后的文本 + 原因码 + 修法指纹 + 结构化指纹） */
     tool: String(input.tool ?? ''),
     reasonCode: String(input.reasonCode ?? ''),
+    /*
+     * ★ 归一化后的**目标**（第二轮验收缺口①）：比对「同一件事」要它，
+     *   旧轨迹没存它，于是 `item.target !== pending.target` 恒成立 —— 候选永远认不回来。
+     */
+    target: String(input.target ?? ''),
     /* 失败时用的是什么做法 —— 之后「换成别的做法」才算恢复动作（同做法重跑 = 环境自己好了） */
     failRecipe: String(input.recipeKey ?? ''),
     fingerprint: String(input.fingerprint ?? ''),
@@ -142,7 +146,9 @@ function noteFailure(turn, input = {}) {
     toolCallId: String(input.toolCallId ?? ''),
     retryOf: String(input.retryOf ?? ''),
     failedAt: at,
-    /* 后续修复（由 noteRecoveryAction 填） */
+    /* 后续动作序列（由 noteAction 填，顺序即发生顺序） */
+    actions: [],
+    /* 后续修复（由 settleFix 填 —— **必须是验收那一次之外的动作**） */
     fixToolCallId: '',
     fixRecipe: '',
     fixAt: 0,
@@ -161,87 +167,76 @@ function noteFailure(turn, input = {}) {
 }
 
 /**
- * 记「为了修它做了什么」（在失败之后、验证之前发生的动作）。
+ * 记一个「失败之后发生的动作」（工具 / 目标 / 参数形状 / recipe / toolCallId / 顺序）。
  *
- * ★ 这里判断的是**采用**：动作的修法指纹与本轮注入过的某条经验一致，
- *   且那条经验确实在**这个失败之前**注入过 —— 才写 `adopted`。
- *   模型自述一律不用（不读任何模型文本）。
+ * ★ 缺口②：旧实现只在**最后一次成功**时调一次，于是「随便读个文件 → 原命令成功」
+ *   也能被认成采用。现在每个动作都记，而「谁是真正的修复动作」由
+ *   `experience-actions.pickRepair` 判 —— **验收那一次永远被排除在外**。
  *
  * @param {object} turn
  * @param {object} trace `noteFailure` 的返回
- * @param {{ tool?: string, args?: object|null, recipeKey?: string, toolCallId?: string,
- *           at?: number, candidates?: Array<{ id: string, recipeKey: string }> }} input
- *   `candidates` = 本轮注入过的经验及其修法指纹（调用方从库/上下文里取，这里不读盘）
- * @returns {{ adopted: boolean, experienceId: string, reason: string }}
+ * @param {{ tool?: string, args?: object|null, target?: string, recipeKey?: string,
+ *           toolCallId?: string, at?: number, targetChanged?: boolean,
+ *           candidates?: Array<{ id: string, recipeKey: string }> }} input
+ *   `candidates` = 本轮注入过的经验及其修法指纹（调用方从库取，这里不读盘）
+ * @returns {{ adopted: boolean, experienceId: string, reason: string, action: object|null }}
  */
 function noteRecoveryAction(turn, trace, input = {}) {
-  if (!turn || !trace) return { adopted: false, experienceId: '', reason: 'no_trace' }
+  if (!turn || !trace) return { adopted: false, experienceId: '', reason: 'no_trace', action: null }
   const at = Number(input.at ?? Date.now())
-  const recipe = String(input.recipeKey ?? '') || fingerprint.fingerprintOf({ tool: input.tool, args: input.args ?? null })
-  trace.fixToolCallId = String(input.toolCallId ?? '')
-  trace.fixRecipe = recipe
-  trace.fixAt = at
+  const recipeKey =
+    String(input.recipeKey ?? '') || fingerprint.fingerprintOf({ tool: input.tool, args: input.args ?? null })
+
+  /* ① 先把这次动作记进序列（无论它是不是修复动作 —— 反例与诊断都要看它） */
+  const action = actions.noteAction(trace, {
+    tool: input.tool,
+    target: input.target ?? actions.targetOfAction(input.tool, input.args ?? null),
+    argsShape: recipeKey,
+    recipeKey,
+    toolCallId: input.toolCallId,
+    at,
+    targetChanged: input.targetChanged === true,
+  })
 
   /* 用户中途否定过这种做法 → 不能算采用 */
-  if (recipe && turn.denied.has(recipe)) {
+  if (recipeKey && turn.denied.has(recipeKey)) {
     trace.denyReason = '用户否定过这种做法'
-    return { adopted: false, experienceId: '', reason: 'denied' }
+    return { adopted: false, experienceId: '', reason: 'denied', action }
   }
 
+  /*
+   * ② 判「采用」：注入过 + 注入早于动作 + 修法一致 + **这个动作真的够格当修复**。
+   *
+   * ★ 最后一条是缺口②的核心：只看「修法一致」时，一次 `read_file`（侦察）
+   *   也会被认成采用；加上 `isRepair` 之后，侦察类动作不再冒充修复。
+   */
   for (const one of Array.isArray(input.candidates) ? input.candidates : []) {
     const id = String(one?.id ?? '')
     if (!id) continue
     const injected = injectedAt(turn, id)
-    /* ① 注入过 ② 注入在动作之前 ③ 修法一致 */
     if (!injected || injected > at) continue
-    if (String(one?.recipeKey ?? '') !== recipe) continue
+    if (String(one?.recipeKey ?? '') !== recipeKey) continue
     trace.experienceId = id
     trace.adopted = true
-    return { adopted: true, experienceId: id, reason: 'recipe_match' }
+    return { adopted: true, experienceId: id, reason: 'recipe_match', action }
   }
-  return { adopted: false, experienceId: '', reason: recipe ? 'no_injected_recipe_match' : 'no_recipe' }
+  return {
+    adopted: false,
+    experienceId: '',
+    reason: recipeKey ? 'no_injected_recipe_match' : 'no_recipe',
+    action,
+  }
 }
 
 /**
- * 结算一条轨迹。只有全部条件成立才算 `recovered`（调用方才能给经验 +1 验证）：
- * 采用 且 独立验收通过 且 不是中断/取消/超时/截断。
+ * 结算一条轨迹（兼容旧签名 `settle(turn, trace, input)`）。
  *
- * @param {object} turn
- * @param {object} trace
- * @param {{ verified?: boolean, evidence?: string, toolCallId?: string, at?: number,
- *           interrupted?: boolean, failedAgain?: boolean }} input
- * @returns {{ outcome: string, settle: boolean, experienceId: string, reason: string }}
+ * ★ 真正的判据在 `experience-settle.cjs`（唯一一处）；这里只是把第一个参数
+ *   （账本）吃掉 —— 账本已经通过 `trace.actions` / `trace.adopted` 参与了判断。
  */
-function settle(turn, trace, input = {}) {
+function settleOf(turn, trace, input = {}) {
   void turn
-  if (!trace) return { outcome: OUTCOME.PENDING, settle: false, experienceId: '', reason: 'no_trace' }
-  const at = Number(input.at ?? Date.now())
-  const denied = { outcome: OUTCOME.INTERRUPTED, settle: false, experienceId: trace.experienceId, reason: 'interrupted' }
-
-  /* ⑧ 中断 / 取消 / 超时 / 截断 / 轮数耗尽 —— 一律不结算（不能算恢复成功） */
-  if (input.interrupted === true) {
-    trace.outcome = OUTCOME.INTERRUPTED
-    return denied
-  }
-  if (input.failedAgain === true) {
-    /* 采用了，但同一指纹又失败 → 这是**反例**候选（同指纹由调用方先比对过） */
-    trace.outcome = OUTCOME.FAILED_AGAIN
-    return { outcome: OUTCOME.FAILED_AGAIN, settle: false, experienceId: trace.experienceId, reason: 'failed_again' }
-  }
-  trace.verifyToolCallId = String(input.toolCallId ?? '')
-  trace.verifyAt = at
-  trace.independentlyVerified = input.verified === true
-  if (!trace.adopted) {
-    trace.outcome = OUTCOME.ABANDONED
-    return { outcome: OUTCOME.ABANDONED, settle: false, experienceId: '', reason: 'not_adopted' }
-  }
-  if (input.verified !== true) {
-    /* 采用了但没独立验收 → 只算「注入过 + 用过」，**不算验证**（第七条的独立性要求） */
-    trace.outcome = OUTCOME.PENDING
-    return { outcome: OUTCOME.PENDING, settle: false, experienceId: trace.experienceId, reason: 'not_verified' }
-  }
-  trace.outcome = OUTCOME.RECOVERED
-  return { outcome: OUTCOME.RECOVERED, settle: true, experienceId: trace.experienceId, reason: 'adopted_and_verified' }
+  return settle(trace, input)
 }
 
 /**
@@ -269,13 +264,16 @@ function findAdoptedTrace(turn, input = {}) {
 }
 
 /** 本轮账本的可读摘要（诊断 / 自检用；不含正文） */
-function summaryOf(turn) {  if (!turn) return { injected: 0, failures: 0, recovered: 0, adopted: 0 }
+function summaryOf(turn) {
+  if (!turn) return { injected: 0, failures: 0, recovered: 0, adopted: 0, actions: 0 }
   const all = [...turn.failures.values()]
   return {
     injected: turn.injected.size,
     failures: all.length,
     adopted: all.filter((one) => one.adopted).length,
     recovered: all.filter((one) => one.outcome === OUTCOME.RECOVERED).length,
+    /* 记下来的动作总数：诊断「为什么没认成采用」时要看它 */
+    actions: all.reduce((sum, one) => sum + (Array.isArray(one.actions) ? one.actions.length : 0), 0),
   }
 }
 
@@ -292,7 +290,10 @@ module.exports = {
   noteDenied,
   noteFailure,
   noteRecoveryAction,
-  settle,
+  settleFix,
+  /* 旧签名 `settle(turn, trace, input)` 仍然可用（调用方不必一次改完） */
+  settle: settleOf,
+  interruptPending,
   findAdoptedTrace,
   summaryOf,
 }

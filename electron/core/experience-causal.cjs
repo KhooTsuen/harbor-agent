@@ -1,13 +1,12 @@
 /**
- * 经验的**因果归因**编排（第二阶段）—— 「这次成功算不算修好了那条经验」
+ * 经验的**因果归因**编排 —— 「这次成功算不算修好了那条经验」
  *
- * 旧口径的漏洞：有同工具同目标候选 + 验证器认可就 +1 —— 没证明这条经验被采用过。
- * 新口径（全部成立才 +1）：① 本轮注入过 ② 注入在动作之前 ③ 修法指纹与 recipe 一致
- * ④ 可信验证器独立确认 ⑤ 不是中断/取消/超时/截断。
+ * 旧口径漏洞：有同工具同目标候选 + 验证器认可就 +1，没证明这条经验被采用过。
+ * 现在**两条路分开**：verified 必须「本轮注入过 + 动作与 recipe 匹配 + 动作够格当修复」
+ * 再经独立验收；candidate **永不注入**，靠「失败身份 + 修复动作 + 独立验收」积累证据。
  *
- * 请求标识从哪来（不改 loop.cjs）：生产路径只传 `sessionId`，这里以「最后一条用户
- * 消息 id」作为本轮标识（同一轮多次装配拿到同一个），工具执行时取回同一个 —— 两侧
- * 天然对齐，也就实现了「同一请求只算一次」。
+ * 请求标识：生产路径只传 `sessionId`，这里以「最后一条用户消息 id」推导本轮标识
+ * （同一轮多次装配拿到同一个）= 「同一请求只算一次」。
  *
  * ⚠️ 不读盘、不 require electron；状态只活在进程内的 `experience-trace`。
  */
@@ -17,55 +16,24 @@ const certify = require('./experience-certify.cjs')
 const trace = require('./experience-trace.cjs')
 const recipe = require('./experience-recipe.cjs')
 const identity = require('./experience-identity.cjs')
+const actions = require('./experience-actions.cjs')
+const verify = require('./experience-verify.cjs')
+/* 结算落账（独立验收 + 精确反例）单独一个文件 —— 那边贴 300 行红线时拆的 */
+const causalSettle = require('./experience-causal-settle.cjs')
+const settleWithCertify = causalSettle.settleWithCertify
+const tryContradiction = causalSettle.tryContradiction
 /* 请求标识推导单独一个文件（见 experience-request 文件头） */
 const request = require('./experience-request.cjs')
 const { markRequest, currentRequest, endRequest, resetRequests } = request
 
-/** 一次失败的结构化指纹：工具 + 原因码 + 文本指纹（只比原因码会把同一条测试里不同用例当成一件事） */
-function fingerprintOfFailure(feature) {
-  try {
-    const code = String(feature?.reasonCode ?? '')
-    const fp = identity.fingerprintOf(String(feature?.text ?? ''))
-    if (!code && !fp) return ''
-    return `${String(feature?.tool ?? '')}|${code}|${fp}`
-  } catch {
-    /* 抽不出来就不给指纹 —— 调用方据此收紧反例判据（不猜） */
-    return ''
-  }
-}
-
-/** 本轮注入过的经验及其修法指纹（只回 id 与指纹，不回正文） */
-function injectedCandidates(turn, args = null) {
-  if (!turn) return []
-  const out = []
-  for (const id of turn.injected.keys()) {
-    const item = store.get(id)
-    if (!item) continue
-    /*
-     * ★ 用**当前算法 + 本次动作**重算，而不是直接读 `item.recipe.key`：老数据里
-     *   那个值是旧算法写下的（`read_file`），与现在的指纹（`read_file|inspect_first`）
-     *   对不上，直接读会让「采用」永远匹配不上（第二阶段实测踩到）。
-     */
-    out.push({ id, recipeKey: recipe.fingerprintOf({ tool: item.tool, args }) })
-  }
-  return out
-}
-
-/** 解析「这一次调用属于哪一轮」（显式给优先，其次按会话推导，最后自动分配） */
-function turnOf(input = {}) {
-  const sessionId = String(input.sessionId ?? '')
-  const requestId =
-    String(input.requestId ?? '') || currentRequest(sessionId) || markRequest({ sessionId })
-  return trace.beginTurn({
-    requestId,
-    phaseKey: String(input.phaseKey ?? ''),
-    sessionId,
-    taskId: String(input.taskId ?? ''),
-  })
-}
+/* ★ 指纹 / 注入候选 / 轮次派生量在 experience-attribution（那边只管「算出来是什么」） */
+const { fingerprintOfFailure, injectedCandidates, turnOf } = require('./experience-attribution.cjs')
 
 /**
  * 记一次失败轨迹（失败路径的第一件事）。
+ * @param {{ toolName?: string, feature?: object, args?: object|null, text?: string,
+ *           target?: string, opportunityId?: string, retryOf?: string,
+ *           requestId?: string, phaseKey?: string, sessionId?: string, taskId?: string }} input
  * @returns {{ turn: object|null, fp: string, record: object|null }}
  */
 function noteFailure(input = {}) {
@@ -79,6 +47,8 @@ function noteFailure(input = {}) {
     text: String(input.feature?.text ?? ''),
     reasonCode: String(input.feature?.reasonCode ?? ''),
     fingerprint: fp,
+    /* ★ 归一化目标必须存（缺口①）：候选与轨迹靠它比对「是不是同一件事」 */
+    target: String(input.feature?.target ?? ''),
     recipeKey: recipe.fingerprintOf({ tool: input.toolName, args: input.args ?? null }),
     toolCallId: String(input.opportunityId ?? ''),
     retryOf: String(input.retryOf ?? ''),
@@ -91,6 +61,9 @@ function noteFailure(input = {}) {
  *
  * 只认同工具、同目标、同结构化指纹的候选 —— 否则「另一个用例失败建的候选」
  * 会被无关的成功认领成已探明（第二阶段第 3 条禁止的破坏性合并）。
+ *
+ * ★ 第二轮验收缺口①：两条都修了 —— 轨迹现在带 `target`；指纹用同一个函数算，
+ *   而且它认得 `triggerText`（持久化条目）与 `text`（即时特征）。
  */
 function candidateForFailure(pending) {
   if (!pending) return null
@@ -105,27 +78,6 @@ function candidateForFailure(pending) {
   return hit.length === 1 ? hit[0] : null
 }
 
-/**
- * 精确反例：只有「注入过 + 采用过 + 已独立验收 + 同指纹又失败」才暂停。
- *
- * @param {{ turn: object, fp: string, input?: { opportunityId?: string, feature?: object,
- *           projectId?: string, sessionId?: string } }} args
- * @returns {{ suspended: boolean, experienceId: string }}
- */
-function tryContradiction({ turn, fp, input = {} }) {
-  const adopted = trace.findAdoptedTrace(turn, { fingerprint: fp })
-  if (!adopted?.experienceId) return { suspended: false, experienceId: '' }
-  const hit = store.recordContradiction(adopted.experienceId, {
-    opportunityId: String(input.opportunityId ?? ''),
-    evidence: String(input.feature?.text ?? ''),
-    projectId: String(input.projectId ?? ''),
-    sessionId: String(input.sessionId ?? ''),
-  })
-  if (!hit.ok) return { suspended: false, experienceId: '' }
-  trace.settle(turn, adopted, { failedAgain: true })
-  return { suspended: true, experienceId: adopted.experienceId }
-}
-
 /** 给本轮所有还没结算的失败轨迹记一次「中间动作」（除它自己之外的调用） */
 function tick(turn, skipId = '') {
   if (!turn) return
@@ -137,44 +89,87 @@ function tick(turn, skipId = '') {
 }
 
 /**
- * 成功路径的因果结算。三条路：① 采用（注入过+修法一致→独立验收后 +1）
- * ② 探明/验证候选（修法与失败时不同 + 失败后确实做过别的动作 → 交给 certify，
- * 挡「环境自己恢复」）③ 其余一律 none（一个字节都不写）。
+ * 这次成功**算不算那条失败轨迹的验收**（缺口②）。
+ *
+ * 口径：同工具 + 同目标。跨工具的动作用来当修复证据，**不能**结算轨迹 ——
+ * 否则「写配置 → 再跑命令通过」这条真实修法链里，写文件那一步就把轨迹用掉了。
+ */
+function isVerifierOf(pending, toolName, target) {
+  if (String(pending?.tool ?? '') !== String(toolName ?? '')) return false
+  const want = String(pending?.target ?? '')
+  return want === '' || want === String(target ?? '')
+}
+
+/**
+ * 成功路径的因果结算。**两条明确分开的路**（缺口①的核心）：
+ *
+ *   ① **采用**（只对 verified）：本轮注入过这条经验 + 这个动作与它的 recipe 匹配
+ *      + 动作**够格当修复**（不是侦察、不是原命令重跑）→ 独立验收后 +1。
+ *   ② **探明**（只对 candidate）：候选**永不注入**，所以它靠的是
+ *      「同一失败身份 → 明确修复动作 → 独立验收」积累证据。
+ *      ★ 它**不需要、也不允许**伪装成被注入。
+ *   ③ 其余一律 `none`（一个字节都不写）。
  *
  * @returns {{ handled: boolean, action: string, item?: object, promoted?: boolean, reason: string }}
- *   `handled: false` = 本轮没有相关失败轨迹，调用方按自己的其余规则走。
  */
 function tryRecover(input = {}) {
   const turn = turnOf(input)
   if (!turn) return { handled: false, action: 'none', reason: 'no_turn' }
   const toolName = String(input.toolName ?? '')
   const recipeKey = recipe.fingerprintOf({ tool: toolName, args: input.args ?? null })
-  /* 这条成功是在修哪一次失败？同工具、仍在 pending 的最近一条 */
-  const pending = [...turn.failures.values()]
-    .filter((one) => one.outcome === trace.OUTCOME.PENDING && one.tool === toolName)
-    .sort((a, b) => Number(b.failedAt ?? 0) - Number(a.failedAt ?? 0))[0]
+  const callId = String(input.opportunityId ?? '')
+  const target = String(input.feature?.target ?? '')
+  /*
+   * 这条动作是在修哪一次失败？
+   *
+   * ★ 缺口②：**修法的工具可以和失败的工具有关不同** —— 真实的修法是
+   *   「`run_shell` 失败 → `write_file` 补上缺失的配置 → 再跑 `run_shell` 验收」。
+   *   所以这里不能只看 `one.tool === toolName`：
+   *   先找同工具的（最常见），没有再找**其它工具留下的待结算失败**
+   *   （它同样要过「动作够格当修复」那一道，不会因为放宽就乱认）。
+   */
+  const pendingOf = (same) =>
+    [...turn.failures.values()]
+      .filter((one) => one.outcome === trace.OUTCOME.PENDING && (same ? one.tool === toolName : one.tool !== toolName))
+      .sort((a, b) => Number(b.failedAt ?? 0) - Number(a.failedAt ?? 0))[0]
+
+  const pending = pendingOf(true) ?? pendingOf(false)
   if (!pending) {
     tick(turn)
     return { handled: false, action: 'none', reason: 'no_pending' }
   }
 
-  /* ① 严格因果：注入过 + 修法一致（读的是本轮注入账本，不看模型自述） */
+  /*
+   * ① **先把这个动作记进序列**（缺口②）：它可能是修复动作，也可能是验收动作，
+   *    由 `experience-actions.pickRepair` 在结算时判定 —— 判定永远排除验收那一次。
+   *
+   * ★ `targetChanged` 来自**验证器看到的事实**（这次成功是否让失败目标变好）：
+   *   文件类的真实修法（建出缺失的文件再读）与侦察动作的标签相同，
+   *   只有「目标真的变了」才分得开。不是模型自述，也不是猜。
+   */
+  const said = verify.certify({
+    toolName,
+    args: input.args ?? null,
+    workdir: String(input.workdir ?? ''),
+    ok: input.ok === true,
+    facts: input.facts ?? {},
+  })
   const act = trace.noteRecoveryAction(turn, pending, {
     tool: toolName,
     args: input.args ?? null,
+    target,
     recipeKey,
-    toolCallId: String(input.opportunityId ?? ''),
+    toolCallId: callId,
+    targetChanged: said.accepted === true,
     candidates: injectedCandidates(turn, input.args ?? null),
   })
-  if (act.adopted) {
-    /*
-     * ★ 采用也要有「动作」：注入过、然后**什么都没做**就成功了，那是环境自己好了
-     *   （文件后来出现 / 站点恢复）。这种情况下「注入过」只是巧合，不能算因果。
-     */
-    if (Number(pending.actionsAfter ?? 0) === 0) {
-      trace.settle(turn, pending, { verified: false, toolCallId: String(input.opportunityId ?? '') })
+
+  /* 用了注入过的那条经验，而且这个动作真的够格当修复 → 走「采用」 */
+  if (act.adopted && actions.isRepair(pending, { recipeKey, tool: toolName, target, targetChanged: said.accepted === true }).repair) {
+    if (!isVerifierOf(pending, toolName, target)) {
+      /* 只是修复动作、不是这条失败的验收 → 记账就好，别把轨迹用掉 */
       tick(turn, pending.failureId)
-      return { handled: true, action: 'none', item: store.get(act.experienceId), reason: 'no_recovery_action' }
+      return { handled: true, action: 'none', reason: 'repair_action_recorded' }
     }
     const settled = settleWithCertify({ turn, pending, input, toolName, experienceId: act.experienceId })
     tick(turn, pending.failureId)
@@ -182,73 +177,94 @@ function tryRecover(input = {}) {
   }
 
   /*
-   * ② 探明 / 验证候选。两条前置：**失败之后确实做过别的动作**（`actionsAfter > 0`，
-   * 什么都没做 = 环境自己好了）；**修法变了**只对 shell 类是必要条件（文件类的做法
-   * 标签两侧相同，拿它当条件会把真修法全挡掉 —— 那类证据是验证器真看到文件）。
+   * ★ **跨工具的动作只是修复证据，不是这条失败的验收**（缺口②的延伸）：
+   *   「`run_shell` 挂了 → `write_file` 补上配置 → 再跑 `run_shell` 通过」里，
+   *   `write_file` 那一步**不能**把轨迹结算掉 —— 它只是修复动作。
+   *   旧写法在这里继续往下走，于是后面真正的验收动作（同工具同目标的成功）
+   *   已经找不到 pending 轨迹，`fixToolCallId` 永远是空。
+   *
+   *   所以：只有「同工具 + 同目标」的成功才算这一次失败的验收；其余一律只记账。
    */
-  const shellLike = /^(run_shell|run_project_test)$/.test(toolName)
-  const changed = Boolean(recipeKey) && recipeKey !== String(pending.failRecipe ?? '')
-  const needChange = shellLike ? changed : true
-  const acted = Number(pending.actionsAfter ?? 0) > 0
-  if (!needChange || !acted) {
-    trace.settle(turn, pending, { verified: false, toolCallId: String(input.opportunityId ?? '') })
+  if (!isVerifierOf(pending, toolName, target)) {
+    tick(turn, pending.failureId)
+    return { handled: true, action: 'none', reason: 'action_recorded' }
+  }
+
+  /*
+   * ② **探明候选**：候选从不注入，靠「失败身份 + 修复动作 + 独立验收」。
+   *    这里不需要 `actionsAfter`：动作序列本身就是证据（侦察类动作已被判为不算修）。
+   */
+  const cand = candidateForFailure(pending)
+  if (!cand) {
+    trace.settle(turn, pending, { verified: false, toolCallId: callId })
     tick(turn, pending.failureId)
     return {
       handled: true,
       action: 'none',
-      reason: acted ? 'same_recipe_no_change' : 'no_recovery_action',
+      reason: act.adopted ? 'adopted_but_not_repair' : 'no_candidate',
     }
   }
-  const cand = candidateForFailure(pending)
-  if (!cand) {
-    trace.settle(turn, pending, { verified: false, toolCallId: String(input.opportunityId ?? '') })
-    tick(turn, pending.failureId)
-    return { handled: true, action: 'none', reason: 'no_candidate' }
-  }
+  /* 同一轮对同一条候选最多计一次 */
   const settled = settleWithCertify({ turn, pending, input, toolName, experienceId: cand.id })
   tick(turn, pending.failureId)
   return settled
 }
 
-/** 采用（或探明）之后的独立验收 + 结算（判据只有 `experience-certify` 一处） */
-function settleWithCertify({ turn, pending, input, toolName, experienceId }) {
-  /* ★ 同一轮对同一条经验最多计一次（用户第 7 条：同一任务连调不能刷满三次） */
-  turn.counted = turn.counted instanceof Set ? turn.counted : new Set()
-  if (turn.counted.has(experienceId)) {
-    trace.settle(turn, pending, { verified: false, toolCallId: String(input.opportunityId ?? '') })
-    return { handled: true, action: 'none', item: store.get(experienceId), reason: 'same_request_already_counted' }
+/**
+ * 记「这段提示确实交给了模型」，并绑到**这次失败**上（缺口③）。
+ *
+ * ★ 与 `noteInjected` 刻意分开：后者是「请求开始前注入进提示段」的经验（采用判定的依据），
+ *   这里是「某次失败之后才给模型看的」—— 失败已经发生，所以它**不能倒推**成
+ *   「这个失败被它修好了」。用处是下次同类失败能认出「这条建议已经给过了」。
+ *
+ * @param {object} turn
+ * @param {{ ids?: string[], reasons?: string[], failureId?: string, at?: number }} input
+ * @returns {{ recorded: number, failureId: string }}
+ */
+function notePostFailureInjected(turn, input = {}) {
+  if (!turn) return { recorded: 0, failureId: '' }
+  const at = Number(input.at ?? Date.now())
+  const ids = Array.isArray(input.ids) ? input.ids.filter(Boolean) : []
+  if (ids.length === 0) return { recorded: 0, failureId: String(input.failureId ?? '') }
+  turn.postFailure = turn.postFailure instanceof Map ? turn.postFailure : new Map()
+  const failureId = String(input.failureId ?? '')
+  for (const id of ids) {
+    turn.postFailure.set(`${failureId}|${id}`, { at, failureId, ids: [] })
   }
-  const item = store.get(experienceId)
-  const certified = certify.certifySuccess({
-    item,
-    toolName,
-    args: input.args ?? null,
-    workdir: String(input.workdir ?? ''),
-    ok: input.ok === true,
-    facts: input.facts ?? {},
-    opportunityId: String(input.opportunityId ?? ''),
-    text: String(input.feature?.text ?? ''),
-    projectId: String(input.projectId ?? ''),
-    sessionId: String(input.sessionId ?? ''),
-  })
-  const settled = trace.settle(turn, pending, {
-    verified: certified.accepted === true,
-    evidence: certified.evidence ?? '',
-    toolCallId: String(input.opportunityId ?? ''),
-  })
-  if (settled.settle) {
-    /* 结算成功才记「这一轮已经给它计过一次」 */
-    turn.counted.add(experienceId)
-    return {
-      handled: true,
-      action: certified.promoted ? 'promoted' : certified.reason === 'adopted' ? 'adopted' : 'verified',
-      item: store.get(experienceId),
-      promoted: certified.promoted,
-      reason: certified.reason,
-    }
+  /* 同时记进普通注入账 —— 它确实被模型看见了（计数与诊断都要） */
+  trace.noteInjected(turn, ids, input.reasons)
+  return { recorded: ids.length, failureId }
+}
+
+/**
+ * **请求收尾**（缺口⑤）：先把还没结算的恢复轨迹按「中断」收掉，再清账本。
+ *
+ * 生产出口（`loop-run` 的正常返回 / 异常 / 中断）都必须调它 ——
+ * 只导出不调用等于没有（旧实现就是这样：`endRequest` 从来没被调过）。
+ *
+ * @param {{ sessionId?: string, requestId?: string, phaseKey?: string, taskId?: string }} ids
+ * @returns {{ interrupted: number, turns: number, cleared: boolean }}
+ */
+function finishRequest(ids = {}) {
+  const sessionId = String(ids.sessionId ?? '')
+  const requestId = String(ids.requestId ?? '') || currentRequest(sessionId)
+  const key = { requestId, phaseKey: String(ids.phaseKey ?? ''), sessionId, taskId: String(ids.taskId ?? '') }
+  const turn = trace.getTurn(key)
+  const out = { interrupted: 0, turns: 0, cleared: false }
+  if (turn) {
+    out.turns = turn.failures.size
+    out.interrupted = trace.interruptPending(turn).interrupted
   }
-  /* 采用了但独立验收没过 → 只算「用过」，**不算验证** */
-  return { handled: true, action: 'adopted_unverified', item, reason: settled.reason }
+  /* 清账本：先结算再清，直接丢会让「已经被停掉」这个事实消失 */
+  out.cleared = trace.endTurn(key)
+  endRequest(sessionId)
+  return out
+}
+
+/** 本轮失败后注入过哪些（诊断 / 自检用） */
+function postFailureInjectedOf(turn) {
+  if (!turn || !(turn.postFailure instanceof Map)) return []
+  return [...turn.postFailure.values()].map((one) => ({ failureId: one.failureId, at: one.at }))
 }
 
 module.exports = {
@@ -263,6 +279,11 @@ module.exports = {
   noteFailure,
   tryContradiction,
   tryRecover,
+  /* 失败后才注入的经验（缺口③）：单独记，不倒推成「已采用」 */
+  notePostFailureInjected,
+  postFailureInjectedOf,
+  /* 请求收尾（缺口⑤）：中断先结算再清账本 —— 生产出口必须调它 */
+  finishRequest,
   /* 状态常量与账本函数原样透出（调用方不必再 require 一次 trace） */
   OUTCOME: trace.OUTCOME,
   summaryOf: trace.summaryOf,
