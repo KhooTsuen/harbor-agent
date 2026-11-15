@@ -241,7 +241,10 @@ export async function run() {
       JSON.stringify({ action: single.action, reason: single.reason }),
     )
 
-    /* ② 真实修法链：先写配置（修复动作）→ 再跑同一命令（verifier），两个不同事件 */
+    /* ② 真实修法链：写配置（修复动作）→ 再跑同一命令（verifier），两个不同事件。
+     * ★ 用**独立 session**：唯一归属要求「这次失败只可能是一条」；复用前面用例的
+     *   session 会留下目标相同的另一条 pending 轨迹 → 归属有歧义 → 按规则不猜。 */
+    const CHAIN = 's236-chain'
     loop.observeRun({
       toolName: 'run_shell',
       args: { command: 'npm test -- --ci' },
@@ -250,7 +253,7 @@ export async function run() {
       text: '错误：退出码 1',
       workdir: ROOT,
       projectId: 'p236',
-      sessionId: 's236-c',
+      sessionId: CHAIN,
       opportunityId: 'call_236_c3',
     })
     loop.observeRun({
@@ -260,8 +263,11 @@ export async function run() {
       text: '已写入',
       workdir: ROOT,
       projectId: 'p236',
-      sessionId: 's236-c',
+      sessionId: CHAIN,
       opportunityId: 'call_236_c4',
+      /* ★ 显式声明「这个配置就是那条命令失败的依赖」：写配置文件与 `npm test` 的
+       * target 本来不同，只有这里明说才绑得上；不说就不算（不猜）。 */
+      dependsOn: ['npm test --', 'npm test -- --ci'],
     })
     loop.observeRun({
       toolName: 'run_shell',
@@ -271,13 +277,13 @@ export async function run() {
       workdir: ROOT,
       facts: { exitCode: 0 },
       projectId: 'p236',
-      sessionId: 's236-c',
+      sessionId: CHAIN,
       opportunityId: 'call_236_c5',
     })
-    const turnC = causal.turnOf({ requestId: causal.currentRequest('s236-c'), sessionId: 's236-c' })
+    const turnC = causal.turnOf({ requestId: causal.currentRequest(CHAIN), sessionId: CHAIN })
     const own = [...turnC.failures.values()]
     const withFix = own.filter((one) => String(one.fixToolCallId ?? '') !== '')
-    check('★★★ 有独立修复动作的轨迹记下了 fixToolCallId', withFix.length > 0, JSON.stringify(own.map((one) => one.fixToolCallId)))
+    check('★★★ 有独立修复动作的轨迹记下了 fixToolCallId', withFix.length === 1, JSON.stringify(own.map((one) => one.fixToolCallId)))
     check(
       '★★ repair action 与 verifier 是两个不同事件',
       withFix.every((one) => String(one.fixToolCallId) !== String(one.verifyToolCallId)),

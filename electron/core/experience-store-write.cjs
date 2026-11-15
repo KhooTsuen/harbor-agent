@@ -136,7 +136,9 @@ function addCandidate(input) {
  *
  * @param {string} id
  * @param {{ opportunityId?: string, evidence?: string, at?: number, projectId?: string,
- *           sessionId?: string, recipeKey?: string, verifier?: string }} input
+ *           sessionId?: string, recipeKey?: string, verifier?: string, toolCallId?: string,
+ *           repair?: { tool?: string, recipeKey?: string, target?: string,
+ *                      toolCallId?: string, evidence?: string, at?: number } }} input
  * @returns {{ ok: boolean, item?: object, promoted?: boolean, adopted?: boolean,
  *             counted?: number, error?: string }}
  */
@@ -164,6 +166,25 @@ function recordVerification(id, input = {}) {
     item.history.push({ at, from: item.status, to: item.status, why: '首次独立核实：记下这条修法（这次成功也计入验证）' })
   }
 
+  /*
+   * ★ **repair 是独立的一份事实**（第三轮验收缺口②）。
+   *
+   * 它回答「当初是怎么修好的」，`verifications[]` 回答「谁确认过有效」——
+   * 两件事不能混。只认**第一次**：之后的成功只加验证次数，不改写「它是怎么被修好的」。
+   * 旧数据只有 `recipe`（分不清是修复动作还是验收动作），这里不猜、不补造。
+   */
+  const repairIn = input.repair ?? null
+  if (repairIn && !item.repair) {
+    item.repair = {
+      tool: String(repairIn.tool ?? '').slice(0, 60),
+      recipeKey: String(repairIn.recipeKey ?? '').slice(0, 120),
+      target: String(repairIn.target ?? '').slice(0, 200),
+      toolCallId: String(repairIn.toolCallId ?? '').slice(0, 80),
+      evidence: String(repairIn.evidence ?? '').slice(0, 200),
+      at: Number(repairIn.at ?? 0) || at,
+    }
+  }
+
   item.verifications.push({
     opportunityId: String(opportunityId),
     at,
@@ -172,6 +193,8 @@ function recordVerification(id, input = {}) {
     projectId: String(projectId ?? ''),
     sessionId: String(sessionId ?? ''),
     verifier: String(input.verifier ?? '').slice(0, 40),
+    /* 验收那一次的调用 id（与 repair 的必须不同） */
+    toolCallId: String(input.toolCallId ?? '').slice(0, 80),
     /* 这一次是「首次认下修法」那一次 —— 留痕，便于解释「凭什么算同名做法」 */
     ...(adopted ? { adopted: true } : {}),
   })
@@ -196,10 +219,13 @@ function recordVerification(id, input = {}) {
   ) {
     file.recordMove(item, item.status, schema.STATUS.VERIFIED, `同一做法独立验证 ${counted} 次`)
     /*
-     * 修法只认**真跑成了的那一次**：`evidence` 是那次成功的操作摘要（系统侧记的），
-     * 不是模型事后写的解释。为空就留空 —— 注入时会如实说「只知道这样做成功过」。
+     * ★ 「该怎么做」必须描述**修复动作**（第三轮验收缺口②）。
+     *   旧写法用 verifier 的 evidence —— 于是升级后模型看到的是「read_file 成功读出 x」，
+     *   那是**症状消失**，不是**解决办法**。现在优先用 `repair.evidence`；
+     *   修法不明就留空（注入时如实说「只知道这样做成功过」），不拿验收动作凑一句。
      */
-    if (!item.recommendedAction && evidence) item.recommendedAction = String(evidence).slice(0, 120)
+    const how = String(item.repair?.evidence ?? '').trim()
+    if (!item.recommendedAction && how) item.recommendedAction = how.slice(0, 120)
     promoted = true
   }
   file.persist(data)

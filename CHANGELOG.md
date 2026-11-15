@@ -1,5 +1,109 @@
 ## [未发布]
 
+### 修复：经验「修复动作」归因与执行期账本收尾
+
+第三轮独立审查又揪出五类问题。共同点：**判据抓住了「类别」，却没抓住「关联」** ——
+写文件就算修好了、动作挂到最近的那条失败、收尾算错键所以账本一直残留。
+
+#### ① 无关写操作能冒充修复（最严重）
+
+旧 `isRepair` 只看动作类别：recipe 是 `create_missing` / `overwrite` 就直接返回「是修复」。
+于是这组真实序列被记成了「这条经验有效」：
+
+```text
+读 wanted.txt 失败 → write_file 创建 other.txt → wanted.txt 成功
+```
+
+类别只说明「它有修改能力」，**不说明它修的是这次失败**。现在要求两者同时成立：
+
+- 具备修改能力（类别在修复白名单里）
+- 与这次失败有**结构化关联**（任一）：同一规范化目标 / 失败事实点名的资源 /
+  相同资源标识 / shell 命令形状变化 / 验证器确认目标状态变了 /
+  **调用方显式声明的依赖**（`dependsOn`：「这个配置文件就是那条命令的输入」）
+
+明确**不算**关联的：同项目、时间紧邻、是写工具、是最近一次动作、最终原调用成功。
+
+同时改掉归属规则：旧实现「找不到同工具失败就退回最近的任意其他工具 pending 失败」——
+两条 pending 时动作会被挂到「最近那条」。现在按结构化关联筛，**只在唯一时才绑定**，
+筛出多条就返回 `ambiguous_failure_owner`（不猜）。
+
+#### ② repair 与 verification 是两份事实
+
+旧 `certifySuccess` 用 `recipeOf(toolName, args)` 算做法指纹 —— 那两个参数来自
+**verifier**。于是 `read_file 失败 → write_file 建文件 → read_file 验收成功` 这条链
+存下来的 `recipe.key` 是 `read_file|inspect_first`（验收动作），注入给模型的话变成
+「再读一次」—— 那是**症状消失**，不是**解决办法**。
+
+现在分开落盘：
+
+```js
+repair: { tool, recipeKey, target, toolCallId, evidence, at },
+verifications: [{ verifier, toolCallId, evidence, at, projectId, sessionId }]
+```
+
+- `repair` 只认**账本挑出来的那个动作**，且只认第一次（之后的成功只加验证次数）
+- `recommendedAction` 取自 `repair.evidence`，不再拿验收动作凑一句
+- 注入行的「上次这样做成功了」优先用 `repair.evidence`
+- 一次调用不得同时是 repair 与 verifier（`toolCallId` 相同直接拒）
+- legacy 经验只有旧 `recipe`、分不清是修复还是验收：不猜，系统自动验证的进
+  「待重新验证」，人工批准的继续有效
+
+#### ③ 收尾键不一致导致账本残留
+
+`turnKeyOf` 把 `taskId` 拼进了主键，但生产里建账本时（`sectionFor` / `afterRun`
+只带 sessionId）拿不到 taskId，收尾时（`loop-run` 手里有真实 taskId）又传了进来 ——
+创建与删除算出**两个不同的键**，账本永远删不掉（实测 `cleared:false`、残留 1 条 pending）。
+
+现在主键只由「请求身份」构成：`requestId | phaseKey | sessionId`，**`taskId` 只是元数据**。
+`finishRequest` 用 `endTurnsBySession` 清掉该会话的**全部 phase**，并新增只读诊断
+`activeTurnCount()` / `pendingFailureCount()` / `turnCountOfSession()` —— 测试不必猜 Map 内部状态。
+
+#### ④ 正常结束与真正中断混为一谈
+
+旧 `finally` 里不带结束原因，把所有 pending 一律标 `interrupted` ——
+「正常跑完但没修完」被冒充成「被中断」。现在按结构化原因分：
+
+| 结束原因 | 未解决失败的终态 |
+|---|---|
+| `aborted` / `paused` / `user` / `loop` / `timeout` / `truncated` / `turn_limit` / `budget` | `interrupted` |
+| `completed` | `unresolved`（不冒充被中断） |
+| `failed` | `failed`（与用户主动停止分开） |
+
+`loop-run` 三条路各自赋值（正常返回 / 撞上限·暂停·截断 / 抛异常），分类判据只有
+`experience-causal.outcomeForReason` 一处。已 `recovered` 的轨迹**不被收尾改写**。
+
+#### ⑤ 失败后注入没按 failureId 隔离
+
+旧实现把经验 ID 放进请求级公共 `turn.injected`，采用判定只读那个集合 ——
+为 failure A 注入的建议能被 failure B 的动作认领，两条 recipe 相同的经验会串账。
+
+现在 `injectedCandidates(turn, args, { failureId })` 只返回两类：
+**请求开始前**注入的（对本请求内符合条件的失败都可用）+ **绑定当前 `failureId`**
+的失败后注入。给了 failureId 却没绑到它 → 那条不参与判定；注入必须早于动作（倒推不算）。
+`notePostFailureInjected` 的记录里补了 `id`，让采用判定真正用得上它。
+
+### 测试：把「假验收」换成行为断言
+
+- 端到端（194）加了 repair/verifier 两份事实的钉子、`toolCallId` 必须不同
+- 新增 237（修复归因，12 节 30 条）：五类无关写操作反例 + 正例 + repair 形状 + failureId 隔离
+- 新增 238（账本收尾，5 节 18 条）：真实 taskId 收尾、多 phase、跨会话隔离、
+  七种结束原因、收尾摘要不含正文
+- 所有经验测试改为**只走公开生产入口**（`sectionFor` / `observeRun` / `finishRequest`），
+  不再直接改 `trace.adopted` / `trace.actions` / `turn.injected` / 验证数组
+
+验证：经验全组 193–197 + 231–238 = **388 项 0 失败**；
+全量自检 **7586 项 0 失败**；内核 485 个 `.cjs` 无未定义标识符；
+内核类型与基线一致（144 条，只许下调）；前端 tsc 0 错误。
+
+### 遗留（如实写）
+
+- 真实模型「看懂经验后改做法」这一环**没有**被自动测试覆盖（测试用固定脚本模拟动作）。
+  真机窗口 E2E（`tools/e2e-*.mjs`）本轮没跑。
+- 账本是进程内的，跨重启不支持也不测（设计如此：执行期事实，请求结束就丢）。
+- 界面「归档」按钮只核了源码发送值，没真机点过。
+- 无法归因的工具（`browse` / `edge_*` / `search_web` / `download` / `memory_*`
+  没有可信验证器）永远停在 candidate —— 刻意留白，不是漏做。
+
 ### 修复：经验因果归因的第二轮验收缺口（六项）
 
 第二轮独立审查揪出六处「链路上跑不通」的问题。它们的共同点是：**判据函数看起来都对，

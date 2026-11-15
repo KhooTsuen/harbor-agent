@@ -133,6 +133,14 @@ async function run(options) {
   options.emit?.({ type: 'task', taskId: task.id, changeSetId, goal: task.goal })
 
   const { runLoop } = require('./loop.cjs')
+  /*
+   * 经验账本的结束原因（缺口④）。在这里声明、在下面三条路各自赋值：
+   *   · 正常返回 → completed
+   *   · 撞上限/暂停/截断 → 对应原因
+   *   · 抛异常 → aborted（用户停）或 failed（真出错）
+   * 不在这里分类，分类的唯一判据是 `experience-causal.outcomeForReason`。
+   */
+  let endReason = 'completed'
   try {
     const result = await runLoop({ ...options, taskId: task.id, changeSetId, emit: countingEmit })
 
@@ -177,6 +185,8 @@ async function run(options) {
               : { pauseReason: 'turn_limit' }
       const current = taskCore.get(task.id)
       const nextAction = taskPlan.nextActionOf(current?.plan)
+      /* ★ 账本结束原因 = 这条链已经判好的 `pauseReason`（不另写第二份判据） */
+      endReason = String(reason.pauseReason ?? 'paused')
       taskCore.update(task.id, {
         status: 'paused',
         pausedAt: Date.now(),
@@ -213,6 +223,8 @@ async function run(options) {
   } catch (error) {
     /* 中断/报错都算「没干完」—— 任务留着可恢复，事务不提交（还能整批撤） */
     const aborted = error instanceof Error && error.name === 'AbortError'
+    /* ★ 账本结束原因：用户停 = aborted，真出错 = failed（两者分开记） */
+    endReason = aborted ? 'aborted' : 'failed'
     life.mark(aborted ? 'cancelled' : 'failed', traceKey(options))
     if (aborted) taskCore.update(task.id, { status: 'paused', pausedAt: Date.now() })
     else {
@@ -222,11 +234,15 @@ async function run(options) {
     throw error
   } finally {
     /*
-     * ★ 经验账本的**真实出口**（第二轮验收缺口⑤）：无论正常结束、用户停止、
-     *   暂停、超时、轮数耗尽、上游截断还是异常，**都在这里收尾**。
+     * ★ 经验账本的**真实出口**：无论正常结束、用户停止、暂停、超时、轮数耗尽、
+     *   上游截断还是异常，都在这里收尾。
      *
-     * 顺序不可换：先把还没结算的恢复轨迹按 `interrupted` 收掉（不能算恢复成功），
-     * 再清账本。只导出 `endRequest` 而不调用 = 没有（旧实现就是这样，账本会一直涨）。
+     * ★ 第三轮验收缺口④：必须传**结构化结束原因** —— 旧实现一律不带原因，
+     *   收尾把所有 pending 都标成 `interrupted`，于是「正常跑完但没修完」
+     *   被冒充成「被中断」（两件不同的事实写成一件）。
+     *
+     * ★ 传的是 `sessionId` + 真实 `taskId`：`finishRequest` 的账本主键**不含 taskId**
+     *   （`experience-ledger.turnKeyOf`），所以这里传它只当诊断元数据，不会算错键。
      *
      * 失败不抛：收尾自己挂了不能盖住原本的返回值 / 异常。
      */
@@ -234,6 +250,7 @@ async function run(options) {
       require('./experience-causal.cjs').finishRequest({
         sessionId: String(options.sessionId ?? ''),
         taskId: String(task.id ?? ''),
+        reason: endReason,
       })
     } catch (err) {
       log.warn(`经验账本收尾失败（不影响结果）：${err instanceof Error ? err.message : err}`)

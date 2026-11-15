@@ -15,18 +15,8 @@
  *   ⑥ 修复动作确实发生在失败之后（顺序由账本的 `actions` 保证）
  */
 const actions = require('./experience-actions.cjs')
-
-/** 一次恢复链的结束原因（别在别处写字面量） */
-const OUTCOME = {
-  RECOVERED: 'recovered', /* 采用 + 独立验收通过 */
-  FAILED_AGAIN: 'failed_again', /* 采用之后同一指纹又失败（反例候选） */
-  ABANDONED: 'abandoned', /* 换了别的做法，或用户否定，或没有真正的修复动作 */
-  INTERRUPTED: 'interrupted', /* 中断 / 取消 / 超时 / 截断 / 轮数耗尽 —— 一律不结算 */
-  PENDING: 'pending', /* 还在等 */
-}
-
-/** 不结算的结束原因（这几种绝不能算恢复成功） */
-const NON_SETTLE = new Set([OUTCOME.INTERRUPTED])
+/* ★ 结束原因只有一处定义：`experience-ledger.cjs`（账本本体与结论共用同一套常量） */
+const { OUTCOME, NON_SETTLE } = require('./experience-ledger.cjs')
 
 /**
  * 给轨迹钉上「真正的修复动作」：必须是验收那一次**之外**的一个动作。

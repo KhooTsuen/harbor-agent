@@ -1,25 +1,15 @@
 /**
  * 自检 / 自我纠错端到端三场景（文件 · 网页 · 用户纠正）
  *
- * 和 `193-experience-lifecycle` 的分工：那边钉**判据**（状态机、计数、隔离），
- * 这边**真跑**：真的调工具、真的落盘、真的走 `tool-runner` 的观察口和
- * `loop-prompt` 的注入口。判据对不对是 193 的事，这里只回答「接上去以后会不会真发生」。
+ * 真跑：真的调工具、真的落盘、真的走 `tool-runner` 的观察口和 `loop-prompt` 的注入口。
+ * 判据本身在 193（那边钉状态机 / 计数 / 隔离），这里只回答「接上去以后会不会真发生」。
  *
- * ── 三条要证明的 ──
+ * 要证明的：① 失败不直接变成规则（候选不进提示）② 验证过的经验下次能被召回
+ * ③ 出现反例立刻暂停。
  *
- *   ① 失败**不会**直接变成规则：同一轮里那次失败，模型看到的正文里
- *      **没有**「以前遇到过同类情况」（候选不进提示）。
- *   ② 验证通过的经验**下次能被召回**：同工具、同原因码、换个目标再失败时，
- *      工具结果里真的多出那一句，而且带着「上次这样做成功了」。
- *   ③ 出现反例**立刻暂停**：同一个目标再失败一次 → suspended，召回消失。
- *
- * ── 一条必须说清的限制 ──
- *
- * 网页那一段：自检跑在**纯 Node** 里，没有 Electron 的浏览器面板，所以
- * `browse` 是**真失败**（真的走完了工具、真的报了错、真的建了候选），
- * 但「三次成功」没法在无界面环境里真跑 —— 那三次是喂给**同一个入口**
- * （`experience.afterRun`，生产路径就是它）的。真机浏览器路径这一轮
- * **没有**被自动测试覆盖，报告里如实写了这一点，不当成「已验证」。
+ * ⚠️ 限制：自检跑在纯 Node 里，没有 Electron 浏览器面板，所以 `browse` 是**真失败**，
+ * 但「三次成功」没法在无界面环境真跑 —— 那三次喂给的是**同一个生产入口**
+ * （`experience.afterRun`）。真机浏览器路径本轮没被自动测试覆盖，报告里如实写了。
  */
 
 import { check, group } from '../harness.mjs'
@@ -98,7 +88,8 @@ export async function run() {
   )
   check(
     '★ 升级记下了「用的是哪套做法」（系统侧证据，不是模型自述）',
-    String(store.get(born.id)?.recipe?.key ?? '').startsWith('read_file'),
+    /* ★ 缺口②：`recipe.key` 现在是**修复动作**的指纹（不再是验收动作 read_file） */
+    String(store.get(born.id)?.recipe?.key ?? '').startsWith('write_file'),
     JSON.stringify(store.get(born.id)?.recipe),
   )
   check(
@@ -106,6 +97,23 @@ export async function run() {
     (store.get(born.id)?.verifications ?? []).every((entry) => String(entry.verifier).startsWith('file_present@')),
     JSON.stringify((store.get(born.id)?.verifications ?? []).map((entry) => entry.verifier)),
   )
+  /*
+   * ★ 缺口②的端到端钉子：repair 回答「怎么修好的」，verifications 回答「谁确认有效」。
+   */
+  {
+    const one = store.get(born.id)
+    check(
+      '★★★ 端到端：repair 记的是写入动作（不是验收那一次 read）',
+      String(one?.repair?.tool ?? '') === 'write_file' && String(one?.repair?.recipeKey ?? '').startsWith('write_file'),
+      JSON.stringify(one?.repair ?? null),
+    )
+    check(
+      '★★ repair 的 toolCallId 与验证记录的 toolCallId 不同（两个事件）',
+      Boolean(one?.repair?.toolCallId) &&
+        (one?.verifications ?? []).every((v) => String(v.toolCallId ?? '') !== String(one.repair.toolCallId)),
+      JSON.stringify({ repair: one?.repair?.toolCallId, verifs: (one?.verifications ?? []).map((v) => v.toolCallId) }),
+    )
+  }
 
   /* 换个文件、同一类原因再失败 → 真召回 */
   const recalled = await runOne('call_194_f2', 'read_file', { path: 'e2e-194-另一个没有的.txt' })

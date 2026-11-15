@@ -16,8 +16,9 @@
  */
 const fingerprint = require('./experience-recipe.cjs')
 const actions = require('./experience-actions.cjs')
-/* 结算（结论）在 experience-settle；本文件只记账（事实） */
+/* 结算（结论）在 experience-settle；账本本体（Map + 键 + 诊断）在 experience-ledger */
 const settleMod = require('./experience-settle.cjs')
+const ledger = require('./experience-ledger.cjs')
 
 /** 结束原因与「不结算」集合的唯一来源（本文件只是转出，不再定义一份） */
 const OUTCOME = settleMod.OUTCOME
@@ -26,62 +27,22 @@ const settle = settleMod.settle
 const settleFix = settleMod.settleFix
 const interruptPending = settleMod.interruptPending
 
-/**
- * 本轮账本 —— 按 requestId/phaseKey 隔离，进程内。
- *
- * 不落盘：它是**执行期**的临时事实（一次请求结束就该丢），落盘会变成第二份
- * 「经验状态」。需要留痕的部分（谁验证了、什么证据）已在 `item.verifications` 里。
+/*
+ * 账本身份规则只有一处：`experience-ledger.turnKeyOf`（**taskId 不进主键**）。
+ * 本文件不再自己算键、也不再自己存 Map —— 曾经两处各存一份，收尾键一错就残留。
  */
-const turns = new Map()
-
-/** 一个隔离单元的 key（同一请求的多个阶段各自独立） */
-function turnKeyOf({ requestId = '', phaseKey = '', sessionId = '', taskId = '' } = {}) {
-  const main = String(requestId || phaseKey || '')
-  if (!main) return ''
-  return `${main}|${String(phaseKey ?? '')}|${String(sessionId ?? '')}|${String(taskId ?? '')}`
-}
-
-/** 开（或取）一轮的账本 —— 同一 requestId 多次调用拿到同一份 */
-function beginTurn(ids = {}) {
-  const key = turnKeyOf(ids)
-  if (!key) return null
-  if (!turns.has(key)) {
-    turns.set(key, {
-      key,
-      requestId: String(ids.requestId ?? ''),
-      phaseKey: String(ids.phaseKey ?? ''),
-      sessionId: String(ids.sessionId ?? ''),
-      taskId: String(ids.taskId ?? ''),
-      turn: Number(ids.turn ?? 0) || 0,
-      /* 本轮注入了哪几条（id → { at, reasons }） */
-      injected: new Map(),
-      /* 失败轨迹：failureId → 轨迹 */
-      failures: new Map(),
-      /* 用户否定过哪些做法（按指纹） */
-      denied: new Set(),
-      seq: 0,
-    })
-  }
-  return turns.get(key)
-}
-
-/** 只读拿一轮（不存在返回 null） */
-function getTurn(ids = {}) {
-  return turns.get(turnKeyOf(ids)) ?? null
-}
-
-/** 清掉一轮（请求结束 / 自检reset用） */
-function endTurn(ids = {}) {
-  const key = turnKeyOf(ids)
-  if (!key) return false
-  return turns.delete(key)
-}
-
-/** 仅供自检：清空全部账本 */
-function resetAll() {
-  turns.clear()
-}
-
+const {
+  turnKeyOf,
+  beginTurn,
+  getTurn,
+  endTurn,
+  endTurnsBySession,
+  turnsOfSession,
+  activeTurnCount,
+  pendingFailureCount,
+  turnCountOfSession,
+  resetAll,
+} = ledger
 /** 记「这一轮把这些经验注入了提示」（只记 id 与命中理由，不记正文） */
 function noteInjected(turn, experienceIds, reasons = []) {
   if (!turn) return 0
@@ -115,8 +76,8 @@ function noteDenied(turn, recipeKey) {
  *
  * @param {object} turn `beginTurn` 拿到的账本
  * @param {{ tool?: string, args?: object|null, text?: string, reasonCode?: string, recipeKey?: string,
- *           fingerprint?: string, target?: string, toolCallId?: string, retryOf?: string,
- *           at?: number }} input
+ *           fingerprint?: string, target?: string, failureTargets?: string[],
+ *           toolCallId?: string, retryOf?: string, at?: number }} input
  * @returns {object|null}
  */
 function noteFailure(turn, input = {}) {
@@ -139,6 +100,8 @@ function noteFailure(turn, input = {}) {
      *   旧轨迹没存它，于是 `item.target !== pending.target` 恒成立 —— 候选永远认不回来。
      */
     target: String(input.target ?? ''),
+    /* 失败点名的资源集合（结构化：归一化目标 + 参数里的 path/dir，不解析模型话） */
+    failureTargets: Array.isArray(input.failureTargets) ? input.failureTargets.filter(Boolean) : [],
     /* 失败时用的是什么做法 —— 之后「换成别的做法」才算恢复动作（同做法重跑 = 环境自己好了） */
     failRecipe: String(input.recipeKey ?? ''),
     fingerprint: String(input.fingerprint ?? ''),
@@ -177,6 +140,7 @@ function noteFailure(turn, input = {}) {
  * @param {object} trace `noteFailure` 的返回
  * @param {{ tool?: string, args?: object|null, target?: string, recipeKey?: string,
  *           toolCallId?: string, at?: number, targetChanged?: boolean,
+ *           dependsOn?: string[],
  *           candidates?: Array<{ id: string, recipeKey: string }> }} input
  *   `candidates` = 本轮注入过的经验及其修法指纹（调用方从库取，这里不读盘）
  * @returns {{ adopted: boolean, experienceId: string, reason: string, action: object|null }}
@@ -196,6 +160,8 @@ function noteRecoveryAction(turn, trace, input = {}) {
     toolCallId: input.toolCallId,
     at,
     targetChanged: input.targetChanged === true,
+    /* ★ 显式依赖随动作一起记下（判「够不够格当修复」时要用） */
+    dependsOn: input.dependsOn,
   })
 
   /* 用户中途否定过这种做法 → 不能算采用 */
@@ -284,6 +250,11 @@ module.exports = {
   beginTurn,
   getTurn,
   endTurn,
+  endTurnsBySession,
+  turnsOfSession,
+  activeTurnCount,
+  pendingFailureCount,
+  turnCountOfSession,
   resetAll,
   noteInjected,
   injectedAt,

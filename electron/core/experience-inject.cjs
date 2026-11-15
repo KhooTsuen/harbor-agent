@@ -19,7 +19,13 @@ const match = require('./experience-match.cjs')
 function lineOf(entry) {
   const item = entry.item ?? entry
   const why = String(item.causeHypothesis ?? '').slice(0, 80)
-  const how = String(item.recommendedAction ?? '').slice(0, 100)
+  /*
+   * ★ 注入的必须是**修复动作**（第三轮验收缺口②）。
+   *   优先级：`repair.evidence`（当初真修的那一步）→ `recommendedAction`
+   *   （人工批准写的，或升级时从 repair 抄过来的）→ 如实说不明。
+   *   旧数据只有 `recipe.key`（分不清是修复还是验收），**不拿它编一句**。
+   */
+  const how = String(item.repair?.evidence ?? item.recommendedAction ?? '').slice(0, 100)
   const parts = [`- 【${item.domain || 'other'}】遇到过：${item.triggerText}`]
   if (why) parts.push(`原因：${why}`)
   parts.push(how ? `上次这样做成功了：${how}` : '已验证过能绕开，但具体哪一步起的作用没记下来')

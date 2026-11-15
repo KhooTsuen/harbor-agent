@@ -45,14 +45,55 @@ function fingerprintOfFailure(feature) {
  * ★ 用**当前算法 + 本次动作**重算，不直接读 `item.recipe.key`：老数据里那个值是
  *   旧算法写下的（`read_file`），与现在的指纹（`read_file|inspect_first`）对不上，
  *   直接读会让「采用」永远匹配不上（第二阶段实测踩到）。
+ *
+ * ── 第三轮验收缺口⑤：按 failureId 隔离 ────────────────────────────
+ *
+ * 旧实现只返回「请求级公共注入集合」里的全部条目，于是两种账会串：
+ *   · 为 failure A 注入的建议，被 failure B 的动作认领；
+ *   · 两条经验 recipe 恰好相同，谁的都算「被采用」。
+ *
+ * 现在只返回两类（别的都不算）：
+ *   ① **请求开始前**注入的（`turn.injected`）—— 对本请求内任何符合条件的失败都可用
+ *   ② **绑定当前 `failureId`** 的失败后注入（`turn.postFailure`）
+ *
+ * 给了 `failureId` 却没绑到它 → 那条失败后注入的经验**不参与**这次判定。
+ * 没给 `failureId`（老调用方 / 纯函数自检）→ 只按①走，失败后的注入一律不认领。
+ *
+ * @param {object} turn
+ * @param {object|null} args 本次动作的参数（用来重算目标侧指纹）
+ * @param {{ failureId?: string, at?: number }} [scope]
+ * @returns {Array<{ id: string, recipeKey: string, source: string }>}
  */
-function injectedCandidates(turn, args = null) {
+function injectedCandidates(turn, args = null, scope = {}) {
   if (!turn) return []
+  const failureId = String(scope.failureId ?? '')
+  const now = Number(scope.at ?? Date.now())
   const out = []
-  for (const id of turn.injected.keys()) {
+  const push = (id, source) => {
     const item = store.get(id)
-    if (!item) continue
-    out.push({ id, recipeKey: recipe.fingerprintOf({ tool: item.tool, args }) })
+    if (!item) return
+    out.push({ id, recipeKey: recipe.fingerprintOf({ tool: item.tool, args }), source })
+  }
+  /* ① 请求开始前注入的：对本请求内任何失败都有效 */
+  for (const id of turn.injected.keys()) {
+    /* 失败后才注入的那批也在 `injected` 里（为计数用），这里排掉，只留请求前的 */
+    const post = turn.postFailure instanceof Map ? turn.postFailure.get(`${failureId}|${id}`) : null
+    const pre = Number(turn.injected.get(id)?.at ?? 0)
+    if (post && failureId) continue
+    if (!pre) continue
+    push(id, 'pre_request')
+  }
+  /* ② 绑定**当前失败**的失败后注入 —— 只在这一条失败上算 */
+  if (failureId && turn.postFailure instanceof Map) {
+    for (const one of turn.postFailure.values()) {
+      if (String(one?.failureId ?? '') !== failureId) continue
+      /* 注入必须早于动作（倒推不算） */
+      if (Number(one?.at ?? 0) > now) continue
+      const id = String(one?.id ?? '')
+      if (!id) continue
+      if (out.some((x) => x.id === id && x.source === 'post_failure')) continue
+      push(id, 'post_failure')
+    }
   }
   return out
 }

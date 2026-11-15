@@ -12,6 +12,38 @@ const certify = require('./experience-certify.cjs')
 const trace = require('./experience-trace.cjs')
 
 /**
+ * 把「那个修复动作」写成人话（进 `repair.evidence`，升级后就是推荐做法）。
+ *
+ * ★ 只描述**动作本身**（改了哪个资源 / 换了什么命令），不写成
+ *   「再次读取成功」「退出码为 0」—— 那些是验收结论，不是解决办法。
+ *
+ * @param {object|null} action 账本里的动作
+ * @returns {string}
+ */
+function describeRepair(action) {
+  if (!action) return ''
+  const tool = String(action.tool ?? '')
+  const target = String(action.target ?? '')
+  const key = String(action.recipeKey ?? '')
+  const kind = key.split('|').pop()
+  const how = {
+    create_missing: '建出缺失的',
+    overwrite: '写入',
+    precise_replace: '精确替换',
+    retry_with_current: '按当前内容重试替换',
+    cwd: '换到正确工作目录后运行',
+    script: '改成脚本文件再运行',
+    command: '换用另一条命令',
+  }[kind]
+  if (tool === 'run_shell' || tool === 'run_project_test') {
+    const shape = key.split('|').slice(1, -1).join('|')
+    return `${how ?? '换做法'}：${shape || tool}`
+  }
+  if (!how && !target) return tool
+  return `${how ?? tool}${target ? ` ${target}` : ''}`.trim()
+}
+
+/**
  * 采用（或探明）之后的**独立验收 + 结算**。判据只有 `experience-certify` 一处。
  *
  * @returns {{ handled: boolean, action: string, item?: object, promoted?: boolean, reason: string }}
@@ -49,6 +81,19 @@ function settleWithCertify({ turn, pending, input, toolName, experienceId }) {
     text: String(input.feature?.text ?? ''),
     projectId: String(input.projectId ?? ''),
     sessionId: String(input.sessionId ?? ''),
+    /*
+     * ★ 把**账本挑出来的修复动作**交给 certify（第三轮验收缺口②）：
+     *   repair 的 tool / recipeKey / target / toolCallId 全部来自那个动作，
+     *   而不是这次验收调用的参数 —— 后者是「症状消失」，不是「解决办法」。
+     */
+    repair: {
+      tool: String(pre.action?.tool ?? ''),
+      recipeKey: String(pre.action?.recipeKey ?? ''),
+      target: String(pre.action?.target ?? ''),
+      toolCallId: String(pre.action?.toolCallId ?? ''),
+      evidence: describeRepair(pre.action),
+      at: Number(pre.action?.at ?? 0),
+    },
   })
   const settled = trace.settle(turn, pending, {
     verified: certified.accepted === true,
@@ -89,4 +134,4 @@ function tryContradiction({ turn, fp, input = {} }) {
   return { suspended: true, experienceId: adopted.experienceId }
 }
 
-module.exports = { settleWithCertify, tryContradiction }
+module.exports = { settleWithCertify, tryContradiction, describeRepair }
