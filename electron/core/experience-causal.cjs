@@ -92,17 +92,28 @@ function noteFailure(input = {}) {
  *   这里是「某次失败之后才给模型看的」—— 失败已经发生，所以它**不能倒推**成
  *   「这个失败被它修好了」。用处是下次同类失败能认出「这条建议已经给过了」。
  *
+ * ── 空 `failureId` 一律**拒绝登记**（第五轮验收）───────────────
+ *
+ * 「明确绑定」是这条记录的全部意义。`failureId` 为空时若照样写下去，键会变成
+ * `|exp_xxx` —— 一条**谁也不属于**的记录：查询端因为 `failureId` 为空早就
+ * `return` 了，于是它**永远查不到**，脏账被「反正查不到」掩盖。
+ *
+ * 生产链确实可能传空（`afterRun` 用 `result.failureId`，而账本建不起来时它是空串），
+ * 所以这里是**保守拒绝**：宁可不记，也不留一条无法归属的记录。
+ *
  * @param {object} turn
  * @param {{ ids?: string[], reasons?: string[], failureId?: string, at?: number }} input
- * @returns {{ recorded: number, failureId: string }}
+ * @returns {{ recorded: number, failureId: string, rejected?: string }}
  */
 function notePostFailureInjected(turn, input = {}) {
-  if (!turn) return { recorded: 0, failureId: '' }
+  const rawFailureId = String(input.failureId ?? '')
+  if (!turn) return { recorded: 0, failureId: rawFailureId }
+  if (!rawFailureId) return { recorded: 0, failureId: '', rejected: 'no_failure_id' }
   const at = Number(input.at ?? Date.now())
   const ids = Array.isArray(input.ids) ? input.ids.filter(Boolean) : []
-  if (ids.length === 0) return { recorded: 0, failureId: String(input.failureId ?? '') }
+  if (ids.length === 0) return { recorded: 0, failureId: rawFailureId }
   turn.postFailure = turn.postFailure instanceof Map ? turn.postFailure : new Map()
-  const failureId = String(input.failureId ?? '')
+  const failureId = rawFailureId
   for (const id of ids) {
     /* ★ `id` 必须自己存一份：采用判定要按「哪条经验」取（缺口⑤） */
     turn.postFailure.set(`${failureId}|${id}`, { at, failureId, id, reasons: input.reasons ?? [] })
