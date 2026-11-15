@@ -70,9 +70,14 @@ function scopeKeyOf(item) {
 function fingerprintOf(raw) {
   const source = String(raw ?? '').trim()
   if (!source) return ''
-  /* 归一：时间戳 / 十六进制 id / 纯数字全部抹平（`experience-text` 是唯一那份口径） */
+  /* 归一：时间戳 / 十六进制 id / 纯数字全部抹平（`experience-text` 是唯一那份口径），
+     再抹掉 `foo.js:12:3` 这类**行号列号**（归一后已变成 `:<n>:<n>`，同一断言换行仍是同一件事） */
   const norm = text
     .normalizeText(source)
+    .replace(/:\s*<n>\s*:\s*<n>/g, '')
+    .replace(/:\s*<n>\b/g, '')
+    .replace(/:\d+:\d+/g, '')
+    .replace(/:\d+\b(?!\w)/g, '')
     .replace(/\s+/g, ' ')
     .trim()
   if (!norm) return ''

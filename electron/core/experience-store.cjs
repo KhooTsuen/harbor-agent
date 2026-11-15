@@ -51,6 +51,8 @@ function describeForReview(item) {
   return {
     ...item,
     injectable: schema.injectable(item),
+    /* ★ 验证器换代后「verified 但已不作数」—— 界面据此显示「待重新验证」 */
+    needsReverify: schema.needsReverify(item),
     pending: item.status === schema.STATUS.CANDIDATE || item.status === schema.STATUS.SUSPENDED,
     blockedReason: approve.blockReason(item, approve.ACTION.APPROVE),
   }

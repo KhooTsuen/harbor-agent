@@ -239,6 +239,7 @@ import { run as summaryPhaseGroup } from './groups/230-summary-phase.mjs'
 import { run as experienceMigrationRepairGroup } from './groups/232-experience-migration-repair.mjs'
 import { run as experienceIdentityGroup } from './groups/233-experience-identity.mjs'
 import { run as experienceTriageGroup } from './groups/231-experience-triage.mjs'
+import { run as experienceCausalGroup } from './groups/234-experience-causal.mjs'
 /* ★ 顺序即运行顺序，保持既有次序不动 */
 export const GROUPS = [
   basics, skillsMemory, fsSafety, reliability,
@@ -294,5 +295,5 @@ export const GROUPS = [
   experienceLeftoversUiGroup, edgeSidepanelHistoryGroup, edgeInstallGroup, edgeIngestNoteGroup,
   mcpRuntimeGateGroup, sensitiveGrantGroup, sensitiveGrantRecordGroup,
   memoryMetadataGroup, memoryDedupeScopeGroup, execParityGroup, llmAttributionGroup, edgeTargetGuardGroup, userGrantsGroup, contextIntegrityGroup, usageAccountingGroup, recallGroup, cardGrantGroup, growthRetentionGroup, dataLocationGroup, usageRealGroup, modelSelectionGroup, migrateReliabilityGroup, migrateAsyncGroup, usagePageFreezeGroup, usageQueryGroup, backupListPerfGroup, replyTruncationGroup,
-  growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup, experienceMigrationRepairGroup, experienceIdentityGroup,
+  growthAuthorizationGroup, summaryPhaseGroup, experienceTriageGroup, experienceMigrationRepairGroup, experienceIdentityGroup, experienceCausalGroup,
 ]

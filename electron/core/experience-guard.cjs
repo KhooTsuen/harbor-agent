@@ -49,7 +49,18 @@ function scopeAllows(item, ctx = {}) {
 function recipeState(item, recipeKey) {
   const known = String(item?.recipe?.key ?? '')
   if (!known) return 'unset'
-  return known === String(recipeKey ?? '') ? 'match' : 'different'
+  const now = String(recipeKey ?? '')
+  if (known === now) return 'match'
+  /*
+   * ★ 旧数据兼容（第二阶段）：`recipe.key` 里可能是**旧算法**写下的值 ——
+   *   那时候文件类只给工具名（`read_file`），现在是 `read_file|inspect_first`。
+   *   同一族的写法要认成同一做法，否则老经验的每次成功都被判「做法不同」，
+   *   等于让它们永远无法再被验证（用户数据不该因为算法升级而废掉）。
+   *   判据：取 `|` 前的工具名比 —— 只有工具相同、且一方是「工具名」简写时才算同族。
+   */
+  const head = (value) => String(value).split('|')[0]
+  if (head(known) && head(known) === head(now) && (known === head(known) || now === head(now))) return 'match'
+  return 'different'
 }
 
 /**

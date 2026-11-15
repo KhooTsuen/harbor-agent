@@ -26,6 +26,7 @@ export const EMPTY_SUMMARY: ExperienceSummary = {
   observing: 0,
   autoVerifying: 0,
   verified: 0,
+  reverify: 0,
   archived: 0,
   needsUser: 0,
   needsUserItems: 0,

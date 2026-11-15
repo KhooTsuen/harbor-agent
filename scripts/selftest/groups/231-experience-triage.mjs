@@ -92,8 +92,12 @@ export async function run() {
   const old = mk({ createdAt: now - 100 * HOUR, updatedAt: now - 100 * HOUR })
   check('★★★ 超 48 小时 → stale', triage.triage([old], { now }).items[0].triage.cls === 'stale', triage.triage([old], { now }).items[0].triage.why)
   check('★★ 窗内的同一形状 → 不是 stale', triage.triage([mk({ createdAt: now - HOUR })], { now }).items[0].triage.cls !== 'stale')
-  /* 已验证的条目不受窗口影响（它已经有结论了） */
-  const vOld = mk({ status: 'verified', createdAt: now - 999 * HOUR })
+  /*
+   * 已验证的条目不受窗口影响（它已经有结论了）。
+   * ★ 带上当前验证器版本：真实库里新验证的经验都有这两个字段，
+   *   摘要口径「已验证并生效」只算**真能注入**的（见 schema.injectable）。
+   */
+  const vOld = mk({ status: 'verified', validatorId: 'tool_outcome', validatorVersion: 2, createdAt: now - 999 * HOUR })
   check('★★ verified 不参与分流（不因超窗被标 stale）', triage.triage([vOld], { now }).items[0].triage.cls === '')
 
   /* ══════════════════════════════════════════════════════════
@@ -111,7 +115,20 @@ export async function run() {
   check('★★★ needsUser 不是候选条数', sum.needsUser !== 3, `needsUser=${sum.needsUser} 候选=3`)
   check('★★ 同一根因只算一次（c1/c2/c3 是一组）', sum.needsUser <= 1, String(sum.needsUser))
   check('★ verified 单独计数', sum.verified === 1, String(sum.verified))
-  check('★ 空库返回全 0（不是 null）', JSON.stringify(triage.summaryOf([])) === JSON.stringify({ observing: 0, autoVerifying: 0, verified: 0, archived: 0, needsUser: 0, needsUserItems: 0, total: 0 }))
+  check(
+    '★ 空库返回全 0（不是 null）',
+    JSON.stringify(triage.summaryOf([])) ===
+      JSON.stringify({
+        observing: 0,
+        autoVerifying: 0,
+        verified: 0,
+        reverify: 0,
+        archived: 0,
+        needsUser: 0,
+        needsUserItems: 0,
+        total: 0,
+      }),
+  )
 
   /* ══════════════════════════════════════════════════════════
      ⑤ 用户纠正 / 高风险：不会被自动验证吞掉

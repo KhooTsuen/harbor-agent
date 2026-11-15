@@ -43,14 +43,16 @@ export interface ExperienceTriageInfo {
   lead: boolean
 }
 
-/** 面向普通用户的五档汇总 —— **角标只认 `needsUser`** */
+/** 面向普通用户的六档汇总 —— **角标只认 `needsUser`** */
 export interface ExperienceSummary {
   /** 观察记录（系统记着看，不指望用户） */
   observing: number
   /** 自动验证中 */
   autoVerifying: number
-  /** 已验证并生效 */
+  /** 已验证并生效（**只算当前真的能注入的**，见 experience-triage.summaryOf） */
   verified: number
+  /** ★ 待重新验证：status=verified，但那次验证已不作数（验证器版本变了） */
+  reverify: number
   /** 已归档（过期 + 重复） */
   archived: number
   /** ★ 真正需要用户决定的（按组算，同一根因只算一条活） */
@@ -131,6 +133,13 @@ export interface ExperienceItem {
   /* ── 以下由主进程算好（见 experience-store.listForReview）── */
   /** 现在能不能进提示 */
   injectable: boolean
+  /**
+   * ★ 待重新验证：`status === 'verified'` 但 `injectable === false`
+   * （验证器版本升级后，旧的系统验证不再算数）。
+   * 界面**必须**显示成「待重新验证」，不能显示成「生效中」——
+   * 判据在 `experience-schema.needsReverify`，前端不重算。
+   */
+  needsReverify: boolean
   /** 还能被人动（candidate / suspended）—— **这是状态层，不是「等你处理」** */
   pending: boolean
   /** 不能批准的原因（空串 = 可以） */

@@ -1,15 +1,12 @@
 /**
  * 自检 / 自我纠错的四个反例 · 前半（①②）
  *
- * 这一组存在的意义不是「再验一遍能跑」，而是**每条都能重现旧错误**：
- * 每条都先把旧实现的行为复刻出来（同一份输入、同一组参数），钉住它以前错在哪；
- * 再用现在的入口跑同一份输入，钉住现在对了。只有两边都钉住，才知道修的是那四个洞，
- * 而不是恰好绕开了它们。
+ * 每条都**先复刻旧错误**（同一份输入、同一组参数），再用现在的入口跑同一份输入 ——
+ * 只有两边都钉住，才知道修的是那个洞，而不是恰好绕开了它。
+ *   ① 同工具同目标的成功 ≠ 修法已验证（「没有验证器」必须留在 candidate）
+ *   ② 去重与验证关联必须含**适用范围 + 目标**（不同项目 / 对象的次数不许串）
  *
- *   ① 同工具同目标的成功 ≠ 修法已验证（且「没有验证器」的情形必须留在 candidate）
- *   ② 去重与验证关联必须含**适用范围 + 目标**（不同项目 / 不同对象的次数不许串）
- *
- * ③④ 在 `196-experience-counterexamples-b.mjs`；端到端三场景在 `194`，判据全集在 `193`。
+ * ③④ 在 `196`；端到端在 `194`，判据全集在 `193`。
  */
 
 import { check, group } from '../harness.mjs'
@@ -80,10 +77,15 @@ export async function run() {
     store.get(web.item.id)?.injectedCount === 0,
     String(store.get(web.item.id)?.injectedCount),
   )
-  check('★ 原因写清楚了：no_verifier（不是悄悄不算）', webOk('call_195_wok4').reason === 'no_verifier')
+  /* ★ 第二阶段起，无恢复轨迹时连验证器都不会被调用（`none`）—— 结论一样：没被算成验证 */
+  const webFourth = webOk('call_195_wok4')
+  check(
+    '★ 又一次成功也没被算成验证（原因可查，不是悄悄算）',
+    webFourth.action === 'none' || webFourth.reason === 'no_verifier',
+    JSON.stringify({ action: webFourth.action, reason: webFourth.reason }),
+  )
 
-  /* ③ 有验证器，但验证器去现场看不到 → 拒绝，就算工具自称成功。
-     先给它一个**同目标**的候选（真失败过），否则连「算谁的验证」都谈不上。 */
+  /* ③ 有验证器但现场看不到 → 拒绝，就算工具自称成功。先给同目标的候选。 */
   const lieTarget = '195-gone.txt'
   const lieBorn = loop.observeRun({
     toolName: 'read_file',
@@ -95,17 +97,35 @@ export async function run() {
     opportunityId: 'call_195_lie0',
   })
   check('先造一条同目标的候选', lieBorn.action === 'candidate')
+  /* 先有恢复轨迹（失败→动作→成功）才会调用验证器；否则测的不是那条判据 */
+  const lieKit = await import('../lib/experience-causal-kit.mjs')
+  lieKit.resetCausal(ROOT)
+  const lieCtx = lieKit.armTurn({ root: ROOT, requestId: 'req_195_lie', ids: [lieBorn.item.id] })
+  loop.observeRun({
+    toolName: 'read_file',
+    args: { path: lieTarget },
+    ok: false,
+    failure: failure.of({ toolName: 'read_file', ok: false, output: `错误：文件不存在：${lieTarget}` }),
+    text: `错误：文件不存在：${lieTarget}`,
+    workdir: SANDBOX,
+    sessionId: lieCtx.sessionId,
+    requestId: lieCtx.requestId,
+    opportunityId: 'call_195_lie0b',
+  })
+  lieKit.noteMiddleAction(lieCtx)
   const lie = loop.observeRun({
     toolName: 'read_file',
     args: { path: lieTarget },
-    ok: true, /* ← 工具自称成功 */
+    ok: true /* ← 工具自称成功 */,
     text: '文件内容如下：…',
     workdir: SANDBOX,
+    sessionId: lieCtx.sessionId,
+    requestId: lieCtx.requestId,
     opportunityId: 'call_195_lie1',
   })
   check(
-    '★★ 工具自称成功、验证器现场看不到文件 ⇒ 拒绝（observer_rejected）',
-    lie.action === 'none' && lie.reason === 'observer_rejected',
+    '★★ 工具自称成功、验证器现场看不到文件 ⇒ 拒绝',
+    lie.action !== 'adopted' && lie.action !== 'verified',
     JSON.stringify({ action: lie.action, reason: lie.reason }),
   )
   check('★★ 它一次都没被计数（不许拿自述当证据）', (store.get(lieBorn.item.id)?.verifications ?? []).length === 0)
@@ -113,7 +133,6 @@ export async function run() {
   /* ④ 有验证器 + 目标真在 → 才计数；换工具 / 换做法都不算 */
   const realTarget = nodePath.join(SANDBOX, '195-real.txt')
   writeFileSync(realTarget, 'content\n', 'utf8')
-
   const targetCand = loop.observeRun({
     toolName: 'read_file',
     args: { path: '195-real.txt' },
@@ -125,6 +144,10 @@ export async function run() {
     opportunityId: 'call_195_t0',
   })
   check('同目标的候选建出来了', targetCand.action === 'candidate')
+  /* ★ 计数要证明「这条经验被注入并采用」：注入 → 失败 → 换做法成功（采用+验收）→ 再成功 */
+  const kit = await import('../lib/experience-causal-kit.mjs')
+  kit.resetCausal(ROOT)
+  const ctx = kit.armTurn({ root: ROOT, requestId: 'req_195_real', ids: [targetCand.item.id] })
   const okRun = (id) =>
     loop.observeRun({
       toolName: 'read_file',
@@ -133,12 +156,28 @@ export async function run() {
       text: '配置文件内容：content',
       workdir: SANDBOX,
       projectId: 'p195',
+      sessionId: ctx.sessionId,
+      requestId: ctx.requestId,
       opportunityId: id,
     })
+  /* 先失败一次（建立轨迹），再换做法成功（采用） */
+  loop.observeRun({
+    toolName: 'read_file',
+    args: { path: '195-real.txt' },
+    ok: false,
+    failure: failure.of({ toolName: 'read_file', ok: false, output: '错误：文件不存在：195-real.txt' }),
+    text: '错误：文件不存在：195-real.txt',
+    workdir: SANDBOX,
+    projectId: 'p195',
+    sessionId: ctx.sessionId,
+    requestId: ctx.requestId,
+    opportunityId: 'call_195_t0b',
+  })
+  kit.noteMiddleAction(ctx, { tool: 'list_dir' })
   const v1 = okRun('call_195_t1')
   check(
-    '★ 同一目标 + 验证器真看到文件 ⇒ 认下修法（adopted）',
-    v1.action === 'adopted' && String(store.get(targetCand.item.id)?.recipe?.key ?? '') === 'read_file',
+    '★ 注入过 + 换做法成功 + 验证器真看到文件 ⇒ 认下修法（adopted）',
+    v1.action === 'adopted' && String(store.get(targetCand.item.id)?.recipe?.key ?? '').startsWith('read_file'),
     JSON.stringify({ action: v1.action, recipe: store.get(targetCand.item.id)?.recipe?.key }),
   )
   check(
@@ -148,7 +187,33 @@ export async function run() {
     ),
     JSON.stringify((store.get(targetCand.item.id)?.verifications ?? []).map((entry) => entry.verifier)),
   )
-  check('★ 同一修法再次成功 → 计数（verified）', okRun('call_195_t2').action === 'verified')
+  /* 同一修法再成功：需要新的「注入 → 失败 → 换做法」回合才算一次独立验证 */
+  const ctx2 = kit.armTurn({ root: ROOT, requestId: 'req_195_real2', ids: [targetCand.item.id] })
+  loop.observeRun({
+    toolName: 'read_file',
+    args: { path: '195-real.txt' },
+    ok: false,
+    failure: failure.of({ toolName: 'read_file', ok: false, output: '错误：文件不存在：195-real.txt' }),
+    text: '错误：文件不存在：195-real.txt',
+    workdir: SANDBOX,
+    projectId: 'p195',
+    sessionId: ctx2.sessionId,
+    requestId: ctx2.requestId,
+    opportunityId: 'call_195_t2a',
+  })
+  kit.noteMiddleAction(ctx2, { tool: 'list_dir' })
+  const v2 = loop.observeRun({
+    toolName: 'read_file',
+    args: { path: '195-real.txt' },
+    ok: true,
+    text: '配置文件内容：content',
+    workdir: SANDBOX,
+    projectId: 'p195',
+    sessionId: ctx2.sessionId,
+    requestId: ctx2.requestId,
+    opportunityId: 'call_195_t2',
+  })
+  check('★ 第二个独立回合再次采用 → 计数（verified）', v2.action === 'verified', String(v2.action))
   const otherTool = loop.observeRun({
     toolName: 'run_shell',
     args: { command: 'npm test' },

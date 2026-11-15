@@ -30,7 +30,8 @@ export const STATUS_COLOR: Record<
   deprecated: 'neutral',
 }
 
-export type Filter = 'needs_user' | 'observe' | 'auto' | 'verified' | 'suspended' | 'all'
+export type Filter =
+  'needs_user' | 'observe' | 'auto' | 'verified' | 'reverify' | 'suspended' | 'all'
 
 /**
  * 筛选档位。
@@ -44,6 +45,7 @@ export const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'auto', label: '自动验证中' },
   { id: 'observe', label: '观察记录' },
   { id: 'verified', label: '生效中' },
+  { id: 'reverify', label: '待重新验证' },
   { id: 'suspended', label: '已停止' },
   { id: 'all', label: '全部' },
 ]
@@ -72,7 +74,9 @@ export const TRIAGE_COLOR: Record<
 /** 一条经验是否属于某一档筛选 */
 export function matchesFilter(item: ExperienceItem, filter: Filter): boolean {
   if (filter === 'all') return true
-  if (filter === 'verified') return item.status === 'verified'
+  /* ★ 「生效中」这一档**只含当前真能注入的**：待重新验证的不算生效（第二阶段第 9 条） */
+  if (filter === 'verified') return item.status === 'verified' && !item.needsReverify
+  if (filter === 'reverify') return item.needsReverify === true
   if (filter === 'suspended') return item.status === 'suspended'
   /* 其余三档按分流分类判（判据在主进程，这里只读结果） */
   const cls = item.triage?.cls ?? ''
@@ -88,9 +92,16 @@ export function sortForReview(items: ExperienceItem[]): ExperienceItem[] {
   return [...items].sort((a, b) => rank(a) - rank(b) || Number(b.updatedAt) - Number(a.updatedAt))
 }
 
-/** 一条经验在一行里要说清的事（多一条都嫌长 —— 这一页每行都很挤） */
+/**
+ * 一条经验在一行里要说清的事（多一条都嫌长 —— 这一页每行都很挤）。
+ *
+ * ★ 「待重新验证」（第二阶段第 9 条）：`status` 仍是 verified，但那次验证
+ *   已不作数（验证器换代）。**必须**把它显示成待重新验证，不能显示成「生效中」。
+ *   判据来自主进程算好的 `needsReverify`，这里只换文案，不重算。
+ */
 export function metaOf(item: ExperienceItem): string[] {
-  const bits = [STATUS_LABEL[item.status] ?? item.status, item.domain || 'other']
+  const statusLabel = item.needsReverify ? '待重新验证' : (STATUS_LABEL[item.status] ?? item.status)
+  const bits = [statusLabel, item.domain || 'other']
   if (item.reasonCode) bits.push(item.reasonCode)
   if (item.reproductions > 1) bits.push(`复现 ${item.reproductions} 次`)
   const ok = item.verifications?.length ?? 0
@@ -147,6 +158,15 @@ export function actionsOf(item: ExperienceItem, editing: boolean): RowActions {
   const closed = item.status === 'rejected' || item.status === 'deprecated'
   if (closed) return { primary: 'none', secondary: [], draft: false, hint: '已结束，只能查看' }
 
+  /* ★ 待重新验证：验证器规则升级后旧验证不再算数 —— 现在**不进提示** */
+  if (item.status === 'verified' && item.needsReverify) {
+    return {
+      primary: 'none',
+      secondary: ['reject'],
+      draft: false,
+      hint: '验证规则升级了，这条需要系统重新验证；现在不进提示',
+    }
+  }
   /* 已生效的：能改做法（只换那句话，不动状态） */
   if (item.status === 'verified') {
     return { primary: 'amend', secondary: [], draft: editing, hint: '正在生效，可以改它对外的说法' }

@@ -60,6 +60,7 @@ export function ExperienceTab() {
     observing: 0,
     autoVerifying: 0,
     verified: 0,
+    reverify: 0,
     archived: 0,
     needsUser: 0,
     needsUserItems: 0,
@@ -176,11 +177,13 @@ export function ExperienceTab() {
 
       <Row
         label="现在库里有"
-        hint="观察记录 = 系统记着看、不指望你；自动验证中 = 有可信验证器，它会自己接着验；需要你决定 = 涉及偏好或边界且系统拿不准（只有这些才值得你花时间）；已归档 = 过期或同一根因的复现，留档可查"
+        hint="观察记录 = 系统记着看、不指望你；自动验证中 = 有可信验证器，它会自己接着验；需要你决定 = 涉及偏好或边界且系统拿不准（只有这些才值得你花时间）；待重新验证 = 验证规则升级了、旧的验证不再算数，现在不进提示；已归档 = 过期或同一根因的复现，留档可查"
       >
         <span className="font-mono text-dense text-fg-secondary">
           观察记录 {summary.observing} · 自动验证中 {summary.autoVerifying} · 已验证并生效{' '}
-          {summary.verified} · 已归档 {summary.archived} ·{' '}
+          {summary.verified}
+          {summary.reverify > 0 ? ` · 待重新验证 ${summary.reverify}` : ''} · 已归档{' '}
+          {summary.archived} ·{' '}
           <strong className="font-semibold text-fg-primary">需要你决定 {summary.needsUser}</strong>
         </span>
       </Row>

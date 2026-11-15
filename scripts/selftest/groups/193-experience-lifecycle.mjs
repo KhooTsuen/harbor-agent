@@ -17,8 +17,11 @@
  * 这里只管「判据本身对不对」。
  */
 
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join as nodeJoin } from 'node:path'
+
 import { check, group } from '../harness.mjs'
-import { join, require, ROOT } from '../env.mjs'
+import { join, require, ROOT, SANDBOX } from '../env.mjs'
 
 const LONG = 'selftest-193'
 
@@ -127,16 +130,39 @@ export async function run() {
     recalledSection.slice(0, 160),
   )
 
-  /* ── ⑤ 反例：同类又失败 → 立刻暂停注入 ── */
+  /* ── ⑤ 反例：注入过 + 采用过 + 同问题再失败 → 暂停。
+     ★ 旧用例直接构造 verified 就喂同比失败，证明不了因果（没注入没采用都不算反例）。 */
   group('经验生命周期 / ⑤ 出现反例立刻暂停')
-  const bad = loop.observeRun({
+  const kit = await import('../lib/experience-causal-kit.mjs')
+  kit.resetCausal(ROOT)
+  const ctx = kit.armTurn({ root: ROOT, requestId: 'req_193_contra', ids: [id] })
+  /* 验证器要当场看到目标 —— 先把文件真建出来 */
+  mkdirSync(nodeJoin(SANDBOX, LONG), { recursive: true })
+  writeFileSync(nodeJoin(SANDBOX, LONG, 'a.txt'), 'content\n', 'utf8')
+  const contraRun = (ob) =>
+    loop.observeRun({
+      toolName: 'read_file',
+      args: { path: `${LONG}/a.txt` },
+      ok: false,
+      failure: failFact,
+      text: '错误：文件不存在：selftest-193/a.txt',
+      sessionId: ctx.sessionId,
+      requestId: ctx.requestId,
+      opportunityId: ob,
+    })
+  contraRun('call_193_c1') /* 建立轨迹 */
+  kit.noteMiddleAction(ctx)
+  loop.observeRun({
     toolName: 'read_file',
     args: { path: `${LONG}/a.txt` },
-    ok: false,
-    failure: failFact,
-    text: '错误：文件不存在：selftest-193/a.txt',
-    opportunityId: 'call_193_contra',
+    ok: true,
+    text: '配置文件内容',
+    workdir: SANDBOX,
+    sessionId: ctx.sessionId,
+    requestId: ctx.requestId,
+    opportunityId: 'call_193_c2',
   })
+  const bad = contraRun('call_193_c3') /* 同一问题再失败 = 精确反例 */
   check('★ 反例被识别（不是又建一个候选）', bad.action === 'suspended' && bad.suspended === true)
   check('状态变成 suspended', store.get(id)?.status === 'suspended')
   check('反例被记账（谁、哪次、证据）', (store.get(id)?.contradictions ?? []).length === 1)

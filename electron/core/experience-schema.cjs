@@ -23,6 +23,8 @@
  * 文本 / 目标 / 做法签名那几件纯函数在 `experience-text.cjs`（那边解释了为什么搬）。
  */
 const text = require('./experience-text.cjs')
+/* ★ 修法签名**只在** experience-recipe 算一处（曾经两处各算一份，因果链静默失效） */
+const recipe = require('./experience-recipe.cjs')
 
 /** 状态名 —— 别在别处写字面量 */
 const STATUS = {
@@ -88,8 +90,15 @@ const MAX_TEXT = text.MAX_TEXT
  * 可信验证器。**这一轮不建注册表**（用户明确留作下一切片），
  * 所以这里只有「系统侧的事实来源」这一种：真实工具执行的结果。
  * 版本一变，旧批准全部失效（蓝图 §8）—— 由 `checkValidator()` 判。
+ *
+ * ★ v1 → v2（经验系统第二阶段）：**「什么算验证」的含义变了**。
+ *   v1：库里有同工具同目标的候选 + 这次成功被验证器认可 → 计数。
+ *   v2：还要求「这条经验本轮真的被注入过、动作与它的做法匹配、失败后确实做过
+ *       修复动作」（见 `experience-causal.cjs`）。门槛实质提高了，v1 记下的验证
+ *       不能当作 v2 的证据 —— 所以升版本：旧的系统经验退回「待重新验证」，
+ *       不再进提示。**人工批准的不受影响**（`injectable` 里那条判断）。
  */
-const VALIDATOR = { id: 'tool_outcome', version: 1 }
+const VALIDATOR = { id: 'tool_outcome', version: 2 }
 
 /**
  * 高风险类别：**不自动升级**，也不在别的状态间自动迁移。
@@ -208,6 +217,22 @@ function injectable(item) {
   return checkValidator(item)
 }
 
+/**
+ * 「这条经验是 verified，但那次验证已经不算数了」—— **唯一判据**。
+ *
+ * 出现的唯一原因是**验证器版本升级**：`status` 仍是 verified（生命周期没变，
+ * 也不该被悄悄降级），但 `injectable` 为 false。用户要求这种条目
+ * **必须显示成「待重新验证」，不能继续显示成正在生效**。
+ *
+ * 为什么不把它做成第六个 status：状态机是「这条建议的一生」（候选 → 生效 → 停用），
+ * 而「验证器换代」是**外部尺子变了**，不是这条经验自己变了。混进状态机会让
+ * `canMove` 多出一种没人能触发的迁移，也会让「已停止」和「待重验」说不清。
+ * 所以它是派生判断：`status === verified && !injectable`。
+ */
+function needsReverify(item) {
+  return String(item?.status ?? '') === STATUS.VERIFIED && !injectable(item)
+}
+
 module.exports = {
   STATUS,
   STATUSES,
@@ -233,10 +258,12 @@ module.exports = {
   isIndependent,
   checkValidator,
   injectable,
+  needsReverify,
   /* 文本 / 目标 / 做法：实现搬去 experience-text，这里保留入口（调用方不必改 import） */
   sanitize: text.sanitize,
   normalizeText: text.normalizeText,
   targetOf: text.targetOf,
-  recipeOf: text.recipeOf,
+  /* 两个位置参数的旧签名 → 转发给唯一算法（`fingerprintOf` 收的是对象） */
+  recipeOf: (tool, args) => recipe.fingerprintOf({ tool, args }),
   featureOf: text.featureOf,
 }

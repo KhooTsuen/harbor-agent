@@ -5,31 +5,26 @@
  *   · 状态机 / 阈值 / 目标提取 → `experience-schema.cjs`（文本与特征 → `experience-text.cjs`）
  *   · 落盘 → `experience-store.cjs`（三道闸 → `experience-guard.cjs`）
  *   · 「算不算修法已验证」→ `experience-certify.cjs` + `experience-verify.cjs`
+ *   · **因果归因**（注入过 / 采用 / 独立验收）→ `experience-causal.cjs`
  *   · 注入那一段 / 那一句 → `experience-inject.cjs`
  *
  * ── 三条入口，别混 ──
  *
- * 1. `observeRun()`：**每次工具调用结束后**调一次（真跑过的那一次）。
- *    失败 → 建候选 / 复现 +1 / 或（同类已验证过）记反例停用；
- *    成功 → 交给 `experience-certify`：**证明用了同一修法 + 验证器独立核实**才计数。
+ * 1. `observeRun()`：**每次工具调用结束后**调一次。失败 → 记恢复轨迹 / 精确反例 / 建候选；
+ *    成功 → 交给 `experience-causal` 结算（**注入过 + 修法匹配 + 独立验收**才计数）。
  * 2. `observeUserCorrection()`：用户那句「不对」→ 建候选。**永不自动升级**（见 schema 白名单）。
  * 3. `sectionFor()` / `afterRun()`：生产路径的两个唯一入口
  *    （`loop-prompt` 每轮调前者，`tool-runner` 每次调用后调后者）。
  *
- * ── 为什么「验证」要卡同工具同目标（`targetOf`）──
- * 不卡的话，「`npm test` 挂了」之后随便跑个 `dir` 成功就会被算成一次验证 ——
- * 三次巧合就能把一条假经验顶成规则。这是把巧合当证据，比不学更糟。
- * 光卡目标还不够（见 `experience-certify` 文件头）：还得卡**做法**与**独立观察**。
- *
  * ── 为什么候选**一个都不进提示** ──
- * 这就是用户要的「失败不会直接变成规则」：candidate 只落盘、只积累证据，
- * 注入入口（`experience-inject`）读的都是 `INJECTABLE`（只有 verified）。
+ * 这就是「失败不会直接变成规则」：candidate 只落盘、只积累证据，注入只认 `INJECTABLE`（只有 verified）。
  */
 
 const schema = require('./experience-schema.cjs')
 const store = require('./experience-store.cjs')
 const certify = require('./experience-certify.cjs')
 const inject = require('./experience-inject.cjs')
+const causal = require('./experience-causal.cjs')
 const log = require('./log.cjs')
 
 /** 同一个目标，库里的那条和这次调用是不是同一件事 */
@@ -83,12 +78,14 @@ function markSeen(key) {
  *
  * @param {{ toolName?: string, args?: object|null, ok?: boolean, failure?: object|null,
  *           text?: string, opportunityId?: string, workdir?: string, facts?: object|null,
- *           projectId?: string, sessionId?: string }} input
+ *           projectId?: string, sessionId?: string, requestId?: string, phaseKey?: string,
+ *           taskId?: string, retryOf?: string }} input
  * @returns {{ action: string, item?: object, promoted?: boolean, suspended?: boolean,
- *             reason?: string }}
+ *             reason?: string, causal?: boolean }}
  *   `action` 只是给日志 / 自检看的：`candidate` / `reproduced` / `verified` /
  *   `promoted` / `suspended` / `dropped` / `adopted` / `none`
  *   `reason` 说明「这次成功为什么没算验证」（`no_verifier` 等，见 experience-certify）
+ *   `causal: true` = 这次结论来自因果账本（`experience-causal`），不是旧路径
  */
 function observeRun(input = {}) {
   const toolName = String(input.toolName ?? '')
@@ -108,21 +105,20 @@ function observeRun(input = {}) {
 
   if (input.ok !== true) {
     /*
-     * ① 已经验证过的经验，同类操作**又失败了** → 有力反例 → 立刻暂停注入。
-     *    这一步排在「建候选」之前：一条经验被反例打掉，比再攒一个候选重要得多。
-     *    作用域必须对得上（由 store.recordContradiction 判）：乙项目的失败不能打停甲项目的经验。
+     * ① 先记**恢复轨迹**（第二阶段）。有了它，后续成功才谈得上「是不是修好了这一条」。
      */
-    const verified = subject.find((item) => item.status === schema.STATUS.VERIFIED)
-    if (verified) {
-      const hit = store.recordContradiction(verified.id, {
-        opportunityId: String(input.opportunityId ?? ''),
-        evidence: feature.text,
-        projectId: String(input.projectId ?? ''),
-        sessionId: String(input.sessionId ?? ''),
-      })
-      if (hit.ok) return { action: 'suspended', item: store.get(verified.id), suspended: true }
-      /* 作用域不匹配：这次失败不属于那条经验 —— 继续走「建候选」 */
+    const { turn, fp } = causal.noteFailure({ ...input, toolName, feature })
+
+    /*
+     * ② **精确反例**（第二阶段第 8 条）：只有「注入过 + 采用过 + 已独立验收过 +
+     *    同指纹又失败」才暂停。旧实现只要「同工具同目标又失败」就停 ——
+     *    那会把「别的用例失败」也算成这条经验的错。
+     */
+    const hit = causal.tryContradiction({ turn, fp, input: { ...input, feature } })
+    if (hit.suspended) {
+      return { action: 'suspended', item: store.get(hit.experienceId), suspended: true }
     }
+
     const added = store.addCandidate({
       feature,
       /* 原因假设来自系统侧分类器，不是模型自述 */
@@ -138,35 +134,25 @@ function observeRun(input = {}) {
   }
 
   /*
-   * ② 成功：只在**有同工具同目标的候选**时才算验证。
-   *    没有候选就一个字节都不写（绝大多数调用走这条路，别让每次成功都读写一遍库）。
+   * ③ 成功：**只有因果账本能证明「这条经验被采用过」时才计数**（第二阶段）。
+   *
+   * ★ 旧的「同工具同目标的候选 + 验证器认可就算一次」已删除 —— 它证明不了因果，
+   *   环境自己恢复 / 只是又跑了一遍都会被算成「这条建议有效」。
+   *   现在 requirement：本轮注入过 + 修法匹配 + 独立验收 + 未中断。
    */
-  const candidate = subject.find((item) => item.status === schema.STATUS.CANDIDATE)
-  if (!candidate) return { action: 'none' }
-  if (Date.now() - Number(candidate.createdAt ?? 0) > schema.VERIFY_WINDOW_MS) {
-    /* 太久了：不拿几天后的一次成功去认领一个旧坑 */
-    return { action: 'none', reason: 'too_late' }
+  const rec = causal.tryRecover({ ...input, toolName, feature })
+  if (rec.handled) {
+    if (rec.action === 'none') return { action: 'none', reason: rec.reason }
+    return {
+      action: rec.action,
+      item: rec.item,
+      promoted: rec.promoted,
+      reason: rec.reason,
+      causal: true,
+    }
   }
-  const result = certify.certifySuccess({
-    item: candidate,
-    toolName,
-    args: input.args ?? null,
-    workdir: String(input.workdir ?? ''),
-    ok: input.ok === true,
-    facts: input.facts ?? {},
-    opportunityId: String(input.opportunityId ?? ''),
-    text: feature.text,
-    projectId: String(input.projectId ?? ''),
-    sessionId: String(input.sessionId ?? ''),
-  })
-  if (!result.accepted) return { action: 'none', reason: result.reason, item: candidate }
-  return {
-    /* `adopted` = 第一次认下修法的成功（它同时已经计入一次验证，见 store.recordVerification） */
-    action: result.promoted ? 'promoted' : result.reason === 'adopted' ? 'adopted' : 'verified',
-    item: store.get(candidate.id),
-    promoted: result.promoted,
-    reason: result.reason,
-  }
+  /* 本轮没有相关失败轨迹（绝大多数调用走这里 —— 一个字节都不写） */
+  return { action: 'none' }
 }
 
 /**
@@ -260,10 +246,11 @@ function afterRun(run, ctx = {}) {
  * 用户刚说「不对」，这一轮就该看到相关的旧经验；而刚建出来的候选
  * 一个都进不来（注入只认 verified），所以「失败 / 被纠正」不会当场变成规则。
  *
- * @param {{ userText?: string, projectId?: string, sessionId?: string, messageId?: string }} input
+ * @param {{ userText?: string, projectId?: string, sessionId?: string, messageId?: string,
+ *           requestId?: string, phaseKey?: string }} input
  * @returns {string} 没有命中就是空串（不注入空标题）
  */
-function sectionFor({ userText = '', projectId = '', sessionId = '', messageId = '' } = {}) {
+function sectionFor({ userText = '', projectId = '', sessionId = '', messageId = '', requestId = '', phaseKey = '' } = {}) {
   const text = String(userText ?? '')
   try {
     if (text) {
@@ -279,7 +266,20 @@ function sectionFor({ userText = '', projectId = '', sessionId = '', messageId =
     /* 观察失败不能影响这一轮对话 */
   }
   try {
-    return inject.buildSection({ userText: text, projectId, sessionId })
+    const built = inject.buildSectionWithIds({ userText: text, projectId, sessionId })
+    /*
+     * ★ 记下**这一轮到底注入了哪几条**（第二阶段第 2 条）：后续工具执行要靠它
+     *   证明「经验被采用」。ID 只走内部账本，不进模型可见正文。
+     *
+     * ★ 请求标识：生产路径只传 sessionId（不改调用方，见 experience-causal 文件头），
+     *   这里用「最后一条用户消息 id」当本轮标识 —— 同一轮多次装配拿到同一个 id。
+     */
+    const requestId = causal.markRequest({ sessionId, messageId })
+    if (built.ids.length > 0) {
+      const turn = causal.turnOf({ requestId, sessionId })
+      causal.noteInjected(turn, built.ids, built.reasons)
+    }
+    return built.text
   } catch {
     return ''
   }

@@ -41,13 +41,13 @@ export async function run() {
   mkdirSync(SANDBOX, { recursive: true })
 
   /** 真跑一次工具调用，返回：模型看到的正文 + 本次产生的事件 */
-  async function runOne(id, name, args) {
+  async function runOne(id, name, args, sessionId = 'selftest-194') {
     const messages = []
     const events = []
     const runs = []
     await executeToolCalls({
       toolCalls: [{ id, name, arguments: JSON.stringify(args) }],
-      ctx: { workdir: SANDBOX, permission: 'full', log: { info() {}, warn() {} }, sessionId: 'selftest-194' },
+      ctx: { workdir: SANDBOX, permission: 'full', log: { info() {}, warn() {} }, sessionId },
       options: { history: [] },
       messages,
       toolRuns: runs,
@@ -74,21 +74,35 @@ export async function run() {
   const born = store.list({ includeClosed: true }).find((item) => item.tool === 'read_file')
   check('★ 候选落盘了（domain=file）', born?.status === 'candidate' && born?.domain === 'file', JSON.stringify({ status: born?.status, domain: born?.domain }))
 
-  /* 把文件真的建出来，再真读三次 —— 三个不同的调用 id = 三次独立机会。
-     ★ 反例 1 的语义：第一次成功只**探明修法**（不计数），之后同修法的成功才算验证。 */
-  writeFileSync(target, 'line one\n', 'utf8')
+  /*
+   * 把文件真的建出来，再真读三次。
+   * ★ 第二阶段口径：每次成功都必须是**独立请求里「注入 → 失败 → 采用 → 验收」**的
+   *   完整回合。同一请求连读三次只算一次（那正是要防的刷次数），所以每轮各用一个
+   *   新会话/请求，并在读之前先造一次真实失败。
+   */
+  const kit = await import('../lib/experience-causal-kit.mjs')
+  kit.resetCausal(ROOT)
   for (const n of [1, 2, 3]) {
-    const read = await runOne(`call_194_ok${n}`, 'read_file', { path: rel })
-    check(`第 ${n} 次真读成功`, read.ok === true, read.text.slice(0, 60))
+    const sid = `selftest-194-r${n}`
+    const ctx = kit.armTurn({ root: ROOT, sessionId: sid, requestId: `req_194_${n}`, ids: [born.id] })
+    /* 先删掉文件造真实失败（建立恢复轨迹） */
+    rmSync(target, { force: true })
+    const before = await runOne(`call_194_pre${n}`, 'read_file', { path: rel }, sid)
+    check(`第 ${n} 个回合先真失败了一次`, before.ok === false, before.text.slice(0, 60))
+    /* 修好环境（把文件建回来）—— 这就是真实的「恢复动作」 */
+    writeFileSync(target, 'line one\n', 'utf8')
+    kit.noteMiddleAction(ctx)
+    const read = await runOne(`call_194_ok${n}`, 'read_file', { path: rel }, sid)
+    check(`第 ${n} 个独立回合真读成功`, read.ok === true, read.text.slice(0, 60))
   }
   check(
-    '★★ 探明修法 + 两次同修法独立成功之后升为 verified（不是「成功一次就信」）',
+    '★★ 三个独立请求各采用一次 + 各自独立验收 → 升为 verified（不是「成功一次就信」）',
     store.get(born.id)?.status === 'verified',
     String(store.get(born.id)?.status),
   )
   check(
     '★ 升级记下了「用的是哪套做法」（系统侧证据，不是模型自述）',
-    String(store.get(born.id)?.recipe?.key ?? '') === 'read_file',
+    String(store.get(born.id)?.recipe?.key ?? '').startsWith('read_file'),
     JSON.stringify(store.get(born.id)?.recipe),
   )
   check(
@@ -116,9 +130,11 @@ export async function run() {
     String(store.get(born.id)?.status),
   )
 
-  /* 同一个目标再失败 → 反例 → 暂停 */
+  /* 同一个目标再失败 → 反例 → 暂停（必须与「注入过并采用」的那一轮同会话同请求） */
   rmSync(target, { force: true })
-  const contradicted = await runOne('call_194_f3', 'read_file', { path: rel })
+  const contraSid = 'selftest-194-r3'
+  kit.armTurn({ root: ROOT, sessionId: contraSid, requestId: 'req_194_3', ids: [born.id] })
+  const contradicted = await runOne('call_194_f3', 'read_file', { path: rel }, contraSid)
   check('★ 同一个文件又读不到（真失败）', contradicted.ok === false)
   check(
     '★★ 立刻 suspended（出现有力反例就停止使用）',

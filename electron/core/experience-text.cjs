@@ -103,31 +103,11 @@ function targetOf(tool, args) {
   return ''
 }
 
-/**
- * 「做法签名」—— 证明两次成功用的是**同一套做法**（`experience-verify` 之外的第二道闸）。
- *
- * 为什么不能只看「同工具同目标的成功」：文件后来自个儿出现了，同一个 `read_file`
- * 再读就成功了 —— 那不是「修法」，只是环境变了。真正能算验证的，是**同一种做法
- * 被重复采用**（同一命令 / 同一工具 / 同一站点的同一路径形状）。
- *
- * `target`（具体文件、具体 URL）**不进**这里：目标在 `feature.target` 里单独管，
- * 两者混在一起会让「换个文件」永远算不了验证，而跨文件复用恰恰是经验该干的事。
+/*
+ * 「做法签名」已搬到 `experience-recipe.cjs`（唯一算法）。这里不再留一份 ——
+ * 曾经两处各算一份（这边 `read_file`、那边 `read_file|inspect_first`），
+ * 结果「采用」永远匹配不上自己写下的 recipe.key，因果链静默失效。
  */
-function recipeOf(tool, args) {
-  const name = String(tool ?? '')
-  const data = args ?? {}
-  if (!name) return ''
-  if (name === 'run_shell') return `${name}|${normalizeText(data.command ?? '')}`
-  if (/^browse|^edge_/.test(name)) {
-    /* 站点 + 路径形状（数字抹平）：`/item/123` 与 `/item/456` 是同一种做法 */
-    const url = String(data.url ?? '')
-    const match = url.match(/^https?:\/\/([^/?#]+)([^?#]*)/i)
-    if (!match) return name
-    return `${name}|${match[1].toLowerCase()}|${normalizeText(match[2])}`
-  }
-  /* 文件类：做法 = 用哪个工具动它（`read_file` 与 `list_dir` 是两种做法） */
-  return name
-}
 
 /**
  * 造一条「触发特征」—— 匹配、去重、验证都用它，**形状只有这一处**。
@@ -155,4 +135,4 @@ function featureOf({ tool = '', failure = null, text = '', category = '', args =
   }
 }
 
-module.exports = { MAX_TEXT, errorName, sanitize, normalizeText, targetOf, recipeOf, featureOf }
+module.exports = { MAX_TEXT, errorName, sanitize, normalizeText, targetOf, featureOf }

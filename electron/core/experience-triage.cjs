@@ -262,8 +262,14 @@ function summaryOf(items) {
     observing: count(CLASS.OBSERVE_ONLY),
     /** 自动验证中 */
     autoVerifying: count(CLASS.AUTO_VERIFY),
-    /** 已经验证、正在生效（不看候选分流） */
-    verified: list.filter((item) => String(item?.status) === schema.STATUS.VERIFIED).length,
+    /**
+     * ★ 「已验证并生效」**只算当前真的能注入的**（第二阶段第 9 条）。
+     *   验证器换代后，旧的系统验证条目 status 仍是 verified，但它们已经不进提示了 ——
+     *   把它们算进「生效中」等于对用户撒谎。它们单列在 `reverify`。
+     */
+    verified: list.filter((item) => schema.injectable(item)).length,
+    /** ★ 「待重新验证」：status=verified 但那次验证已不作数（验证器版本变了） */
+    reverify: list.filter((item) => schema.needsReverify(item)).length,
     /** 已归档：过期 + 重复 */
     archived: count(CLASS.STALE) + count(CLASS.DUPLICATE),
     /** ★ 真正需要用户决定的（按**组**算，同一根因只算一条活） */

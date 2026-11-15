@@ -42,6 +42,7 @@ function make(over: Partial<ExperienceItem>): ExperienceItem {
     lastSeenAt: 1,
     history: [],
     injectable: false,
+    needsReverify: false,
     pending: true,
     blockedReason: '',
     ...over,

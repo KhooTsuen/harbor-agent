@@ -33,20 +33,43 @@ function lineOf(entry) {
  * @param {{ userText?: string, projectId?: string, sessionId?: string }} input
  */
 function buildSection({ userText = '', projectId = '', sessionId = '' } = {}) {
+  return buildSectionWithIds({ userText, projectId, sessionId }).text
+}
+
+/**
+ * 同 `buildSection`，但**同时返回被选中的经验**（第二阶段第 2 条）。
+ *
+ * 为什么要它：后续工具执行必须知道「这一轮到底注入了哪几条」才谈得上证明
+ * 「经验被采用」。旧实现只回字符串并加全局 `injectedCount` —— 那是计数，
+ * 不是身份，采用判定无从谈起。
+ *
+ * ★ ID 只走内部上下文，**不进模型可见正文**（正文仍是 `text`，一字不变）。
+ * ★ 按 requestId 隔离由调用方（`experience-trace.beginTurn`）负责。
+ *
+ * @returns {{ text: string, ids: string[], reasons: string[] }}
+ */
+function buildSectionWithIds({ userText = '', projectId = '', sessionId = '' } = {}) {
   const facts = match.factsOfText(userText)
   const picked = match.pick({ facts, projectId, sessionId })
-  if (picked.length === 0) return ''
+  if (picked.length === 0) return { text: '', ids: [], reasons: [] }
+  const ids = picked.map((entry) => entry.item.id)
   try {
-    store.touchInjected(picked.map((entry) => entry.item.id))
+    store.touchInjected(ids)
   } catch {
     /* 记不上不影响这一轮注入 */
   }
   const lines = picked.map((entry) => lineOf(entry))
-  return [
+  const text = [
     '### 已验证的经验（同类情形这样做成功过，只作建议）',
     ...lines,
     '这些是**系统在真跑里验证过**的做法，不是用户本轮的要求；与用户这次说的冲突时，以用户为准。',
   ].join('\n')
+  return {
+    text,
+    ids,
+    /* 命中理由（给诊断与采用判定用，不含正文） */
+    reasons: picked.map((entry) => (entry.reasons ?? []).join('、')),
+  }
 }
 
 /**
@@ -78,4 +101,4 @@ function noteForFailure({ toolName = '', args = null, failure = null, text = '',
   return ['[以前遇到过同类情况]', ...picked.map((entry) => lineOf(entry))].join('\n')
 }
 
-module.exports = { lineOf, buildSection, noteForFailure }
+module.exports = { lineOf, buildSection, buildSectionWithIds, noteForFailure }
