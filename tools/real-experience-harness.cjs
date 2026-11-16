@@ -12,6 +12,8 @@
 const { spawn } = require('node:child_process')
 const { existsSync, mkdirSync, rmSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
+/* 清理路径校验要 `relative` / `isAbsolute`（不能用前缀字符串，见 cleanup 注释） */
+const nodePath = require('node:path')
 
 const ROOT = resolve(__dirname, '..')
 /** 每个场景独占目录的父路径 —— 必须在 paths.cjs 的白名单里，否则内核会抛错 */
@@ -30,11 +32,12 @@ function settingsOf(env) {
   }
 }
 
-/** 一个场景独占的临时数据根（时间戳 + 场景名，天然不重复） */
+/** 一个场景独占的临时数据根（时间 + PID + 随机值：并发跑也不会互相覆盖） */
 function makeRunDir(scenario) {
   mkdirSync(RUNS, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  const dir = join(RUNS, `real-exp-${stamp}-${scenario}`)
+  const rand = Math.random().toString(36).slice(2, 8)
+  const dir = join(RUNS, `real-exp-${stamp}-${process.pid}-${rand}-${scenario}`)
   mkdirSync(dir, { recursive: true })
   return dir
 }
@@ -71,19 +74,33 @@ function childEnv(dataDir, cfg) {
 /**
  * 跑一个场景的子进程，收它 stdout 最后一行 JSON。
  *
- * 超时即杀 —— 真实模型可能慢，但绝不无限等。
+ * ★ 超时 / 启动失败 / 异常退出**一律回 `blocked`**（第三阶段补正）：
+ *   旧版只 `kill()` 然后靠 `result=null` 让上层猜，BLOCKED 被当成普通失败，
+ *   顶层还可能退 0。现在每个失败路径都写明原因。
  */
 function runBootstrap(dataDir, payload, cfg) {
   return new Promise((done) => {
+    let settled = false
+    const finish = (one) => {
+      if (settled) return
+      settled = true
+      done(one)
+    }
     const child = spawn(process.execPath, [resolve(ROOT, 'tools', 'real-experience-bootstrap.cjs'), JSON.stringify(payload)], {
       cwd: ROOT,
       env: childEnv(dataDir, cfg),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })
+    /* ★ `spawn` 自己的失败必须接住，否则会变成未捕获异常 */
+    child.on('error', (error) => {
+      finish({ code: -1, result: null, stderr: `子进程启动失败：${error instanceof Error ? error.message : error}` })
+    })
     let out = ''
     let err = ''
+    let timedOut = false
     const timer = setTimeout(() => {
+      timedOut = true
       try {
         child.kill()
       } catch {
@@ -98,6 +115,10 @@ function runBootstrap(dataDir, payload, cfg) {
     })
     child.on('close', (code) => {
       clearTimeout(timer)
+      if (timedOut) {
+        finish({ code, result: null, stderr: `超时（${cfg.timeoutMs}ms）后被杀，无结果` })
+        return
+      }
       const line = out
         .split(/\r?\n/)
         .reverse()
@@ -109,7 +130,7 @@ function runBootstrap(dataDir, payload, cfg) {
         parsed = null
       }
       /* stderr 只留首行：里面可能带路径，但绝不该带凭证（子进程已脱敏） */
-      done({ code, result: parsed, stderr: String(err).split(/\r?\n/)[0] ?? '' })
+      finish({ code, result: parsed, stderr: String(err).split(/\r?\n/)[0] ?? '' })
     })
   })
 }
@@ -125,10 +146,13 @@ function runBootstrap(dataDir, payload, cfg) {
  */
 function cleanup(created) {
   const leftover = []
+  const root = nodePath.resolve(RUNS)
   for (const dir of Array.isArray(created) ? created : []) {
-    const target = String(dir ?? '')
-    /* 双保险：绝不动 runs 目录以外的任何东西 */
-    if (!target.toLowerCase().startsWith(RUNS.toLowerCase())) {
+    const target = nodePath.resolve(String(dir ?? ''))
+    /* ★ 用**相对路径**判断，不用 startsWith：`runs-evil\x` 那种前缀绕不过去 */
+    const rel = nodePath.relative(root, target)
+    const inside = rel !== '' && !rel.startsWith('..') && !nodePath.isAbsolute(rel)
+    if (!inside) {
       leftover.push(`${target}（不在隔离根内，跳过）`)
       continue
     }

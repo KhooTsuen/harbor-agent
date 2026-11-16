@@ -159,42 +159,70 @@ function judgeC(evidence = {}) {
   const fB = String(evidence.failureIdB ?? '')
   const expA = String(evidence.experienceIdA ?? '')
   const expB = String(evidence.experienceIdB ?? '')
-  const qA = Array.isArray(evidence.queryA) ? evidence.queryA : []
-  const qB = Array.isArray(evidence.queryB) ? evidence.queryB : []
+  const callA = String(evidence.toolCallIdA ?? '')
+  const callB = String(evidence.toolCallIdB ?? '')
+  /* ★ 这三份是**实际交付**（提示装配当时记的），不是运行结束后再查一遍 */
+  const gotA = Array.isArray(evidence.deliveredToA) ? evidence.deliveredToA : []
+  const gotB = Array.isArray(evidence.deliveredToB) ? evidence.deliveredToB : []
+  const gotPre = Array.isArray(evidence.deliveredPreRequest) ? evidence.deliveredPreRequest : []
+  const delivery = Array.isArray(evidence.delivery) ? evidence.delivery : []
   const bound = Array.isArray(evidence.postFailureBindings) ? evidence.postFailureBindings : []
+  const fails = Array.isArray(evidence.failures) ? evidence.failures : []
 
-  /* ① 两条链拿到两个非空且不同的 failureId */
+  /* ⓪ 先证明「证据真的采到了」—— 空证据不许靠 every() 过关 */
+  add('★ 证据是在清账前采到的（快照非空）', Number(evidence.evidenceTaken ?? 0) > 0, `快照 ${Number(evidence.evidenceTaken ?? 0)} 份`)
+  add('★★ 快照里有失败轨迹（不是事后新建的空账本）', fails.length >= 2, `${fails.length} 条`)
+
+  /* ① 两条链各有一个非空且不同的 failureId */
   add('A、B 各有一个非空的 failureId', fA !== '' && fB !== '', `A=${fA || '(空)'} B=${fB || '(空)'}`)
   add('两个 failureId 不同', fA !== '' && fA !== fB)
-  /* ② A 的经验登记在 A 名下 */
-  const boundA = bound.filter((one) => String(one.failureId ?? '') === fA && String(one.id ?? '') === expA)
-  add('A 的失败后经验登记在 A 的 failureId 下', boundA.length === 1, JSON.stringify(bound.map((one) => one.id)))
-  /* ③ 查 B 拿不到 A 的经验（且不得以 pre_request 身份出现） */
-  const leakToB = qB.filter((one) => String(one.id ?? '') === expA)
-  add('★ 查 B 不会得到 A 的失败后经验', leakToB.length === 0, JSON.stringify(qB.map((one) => `${one.source}:${one.id}`)))
+  /* ② failureId 分别匹配正确的目标与工具调用（按目标匹配，不靠 Map 顺序） */
+  const failA = fails.find((one) => String(one.failureId) === fA) ?? null
+  const failB = fails.find((one) => String(one.failureId) === fB) ?? null
+  add('A 的 failureId 对应 missing-a.txt', String(failA?.target ?? '').toLowerCase().includes('missing-a'), String(failA?.target ?? ''))
+  /* ★ B 用「不是 A 用过的那个工具」来判定：场景 C 的 B 链刻意换了工具（run_shell），
+     这样两条失败才称得上「可区分」—— 同工具 + 只差一个字母的路径会被召回跨目标参考。 */
   add(
-    '★ 尤其不得以 pre_request 身份出现在 B 的候选里',
-    leakToB.every((one) => String(one.source ?? '') !== 'pre_request'),
-    JSON.stringify(leakToB.map((one) => one.source)),
+    'B 的 failureId 对应另一条可区分的失败（工具不同）',
+    failB !== null && String(failB.tool ?? '') !== String(failA?.tool ?? ''),
+    `A=${String(failA?.tool ?? '')} B=${String(failB?.tool ?? '')}`
   )
-  /* ④ A 的后续动作拿得到属于 A 的经验 */
-  add('查 A 能拿到属于 A 的经验', qA.some((one) => String(one.id ?? '') === expA), JSON.stringify(qA.map((one) => one.id)))
-  /* ⑤ B 的动作没有为 A 的经验增加验证 */
+  add('A、B 各自绑定了非空且不同的 toolCallId', callA !== '' && callB !== '' && callA !== callB, `A=${callA || '(空)'} B=${callB || '(空)'}`)
+  /* ③ A 的失败后经验只绑定 A */
+  const boundA = bound.filter((one) => String(one.failureId ?? '') === fA && String(one.experienceId ?? '') === expA)
+  add('A 的失败后经验登记在 A 的 failureId 下', boundA.length === 1, JSON.stringify(bound.map((one) => `${one.failureId}:${one.experienceId}`)))
+  /* ④ B 的实际交付中没有 A 的经验（**不论来源标成什么**） */
+  add('★★★ B 实际收到的经验里没有 A 的那条', !gotB.includes(expA), `B 收到=${JSON.stringify(gotB)}`)
+  const leakBySource = delivery.filter((one) => String(one.failureId) === fB && String(one.experienceId) === expA)
   add(
-    'B 的动作没有给 A 的经验增加验证',
-    Number(evidence.verifsOfAAfterB ?? 0) === Number(evidence.verifsOfABeforeB ?? 0),
-    `${evidence.verifsOfABeforeB} → ${evidence.verifsOfAAfterB}`,
+    '★★★ 也没有以 pre_request 身份混进 B',
+    leakBySource.length === 0,
+    JSON.stringify(leakBySource.map((one) => one.source)),
   )
-  /* ⑥ 收尾后无残留、无无归属绑定 */
+  /* ⑤ A 的实际交付里有属于 A 的经验（正对照：不是「一律为空」也算过） */
+  add('★ A 实际收到了属于 A 的经验', gotA.includes(expA), `A 收到=${JSON.stringify(gotA)}`)
+  /* ⑥ B 的动作没有给 A 增加验证次数 */
+  const verifA = Number(evidence.verificationsOfA ?? 0)
+  add('B 的动作没有给 A 的经验增加验证', verifA === 0, `A 的验证次数=${verifA}`)
+  /* ⑦ repair 与 verifier 是两个不同的真实工具调用 */
+  const repaired = fails.filter((one) => String(one.fixToolCallId ?? '') !== '')
+  add(
+    '★★ repair 与 verifier 是不同的调用',
+    repaired.every((one) => String(one.fixToolCallId) !== String(one.verifyToolCallId)),
+    JSON.stringify(repaired.map((one) => ({ fix: one.fixToolCallId, verify: one.verifyToolCallId }))),
+  )
+  /* ⑧ 清账前快照能看到完整身份关系 */
+  add('清账前的快照带着结束原因', String(evidence.endReason ?? '') !== '', String(evidence.endReason ?? ''))
+  add('清账前的快照记着注入总数', Number(evidence.countersBeforeCleanup?.delivery ?? 0) === delivery.length, JSON.stringify(evidence.countersBeforeCleanup ?? null))
+  /* ⑨ 清账后活跃账本与 pending 均为 0 */
   add('收尾后活跃账本为 0', Number(evidence.activeTurnsAfter ?? -1) === 0, String(evidence.activeTurnsAfter ?? '未采集'))
   add('收尾后 pending 失败为 0', Number(evidence.pendingAfter ?? -1) === 0, String(evidence.pendingAfter ?? '未采集'))
-  add(
-    '没有无归属的失败后注入（每条的 failureId 都非空）',
-    bound.every((one) => String(one.failureId ?? '') !== ''),
-    JSON.stringify(bound.map((one) => one.failureId)),
-  )
-  /* ⑦ expB 只归 B：A 的查询里不该有 B 的经验 */
-  add('查 A 不会得到只属于 B 的经验', qA.every((one) => String(one.id ?? '') !== expB), JSON.stringify(qA.map((one) => one.id)))
+  /* ⑩ 没有无归属绑定 */
+  add('没有无归属的失败后注入', Number(evidence.unboundPostFailure ?? -1) === 0, String(evidence.unboundPostFailure ?? '未采集'))
+  /* ⑪ A 的交付里不该有只属于 B 的经验 */
+  add('A 的交付里没有只属于 B 的经验', !gotA.includes(expB), JSON.stringify(gotA))
+  /* ⑫ 请求前注入若存在，只能是它自己那一类（不能替 B 作证） */
+  add('请求前注入单独成一类（不与失败后混）', gotPre.every((id) => id !== expA || gotA.includes(id)), JSON.stringify(gotPre))
 
   return reportOf('C', { ran: evidence.ran === true, blocked: evidence.blocked, list })
 }

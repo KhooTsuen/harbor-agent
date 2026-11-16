@@ -30,6 +30,8 @@ const { markRequest, currentRequest, endRequest, resetRequests } = request
 const { fingerprintOfFailure, injectedCandidates, turnOf } = require('./experience-attribution.cjs')
 /* ★ 成功路径的因果编排在 experience-recover（唯一归属 + 采用/探明两条路） */
 const { tryRecover, tick } = require('./experience-recover.cjs')
+/* ★ 测试证据快照（清账前采一次；正式 Harbor 不采，见其文件头门禁） */
+const evidence = require('./experience-evidence.cjs')
 
 /**
  * 失败**点名**了哪些资源（结构化，不解析模型话）。
@@ -114,22 +116,24 @@ function notePostFailureInjected(turn, input = {}) {
   if (ids.length === 0) return { recorded: 0, failureId: rawFailureId }
   turn.postFailure = turn.postFailure instanceof Map ? turn.postFailure : new Map()
   const failureId = rawFailureId
+  /* 这次失败的目标与调用 id —— delivery 要带上（场景 C 靠它判「A 的经验没进 B」） */
+  const bound = turn.failures instanceof Map ? turn.failures.get(failureId) : null
+  const reasons = Array.isArray(input.reasons) ? input.reasons.map(String) : []
   for (const id of ids) {
     /* ★ `id` 必须自己存一份：采用判定要按「哪条经验」取（缺口⑤） */
-    turn.postFailure.set(`${failureId}|${id}`, { at, failureId, id, reasons: input.reasons ?? [] })
+    turn.postFailure.set(`${failureId}|${id}`, { at, failureId, id, reasons })
   }
   /*
-   * ★ 第四轮验收：**绝不写 `turn.injected`**。
-   *
-   *   `turn.injected` 的语义已经钉死成「**请求开始前**注入进提示段的经验」——
-   *   它是采用判定的依据。以前这里顺手也写一份（理由：「它确实被模型看见了，
-   *   计数与诊断都要」），结果两个来源混成一个集合：查 failure B 时
-   *   `postFailure.get('B|ID')` 查不到（那批是 `A|ID`），排除逻辑失效，
-   *   属于 A 的经验就被当成 `pre_request` 返回给了 B —— 串账。
-   *
-   *   要统一视图（诊断 / 计数）就**单独派生**，见 `summaryOf` 与
-   *   `postFailureInjectedOf`：派生值只给看，不参与采用判据。
+   * ★ 绝不写 `turn.injected`：那是「请求开始前」的语义，混用会让 A 的经验被当成
+   *   `pre_request` 交给 B（串账，第四轮已实证）。要统一视图就单独派生。
+   * ★ 记 delivery：这个入口就是「这段提示要交给模型」的那一刻。
    */
+  const target = String(bound?.target ?? '')
+  const toolCallId = String(bound?.toolCallId ?? '')
+  trace.noteDelivery(
+    turn,
+    ids.map((id) => ({ source: 'post_failure', experienceId: String(id), at, failureId, target, toolCallId, reasons })),
+  )
   return { recorded: ids.length, failureId }
 }
 
@@ -179,15 +183,54 @@ function outcomeForReason(reason) {
  * @returns {{ turns: number, interrupted: number, unresolved: number, failed: number,
  *             recovered: number, cleared: boolean, reason: string }}
  */
+/**
+ * **请求收尾**（缺一不可的顺序：先采证据 → 再结算 → 再清账）。
+ *
+ * ★ 第三阶段补正的核心缺陷（实证）：`loop-run` 的 `finally` 在这里把账本清干净了，
+ *   bootstrap 却在 `loop.run()` 返回**之后**才 `turnOf()` 取证 —— 那时
+ *   `currentRequest()` 已空 → `markRequest` 新建 requestId → `beginTurn` **新建空账本**，
+ *   于是它读到的永远是空账本（`injected` 0、`failures` 0），
+ *   而「空数组 every() 为真」让判据看起来是绿的。
+ *
+ *   现在：快照在**清账前**采一次，push 进调用方给的 `evidenceSink`（同一数组引用，
+ *   调用方在 `return` 语句里就持有了它，`finally` 之后再读得到内容）。
+ *
+ * @param {{ sessionId?: string, taskId?: string, reason?: string, evidenceSink?: object[] }} ids
+ * @returns {{ turns: number, interrupted: number, unresolved: number, failed: number,
+ *             recovered: number, cleared: boolean, reason: string, evidenceTaken: number }}
+ */
 function finishRequest(ids = {}) {
   const sessionId = String(ids.sessionId ?? '')
   const reason = String(ids.reason ?? 'completed')
   const finalOutcome = outcomeForReason(reason)
   const name = { [trace.OUTCOME.INTERRUPTED]: 'interrupted', [trace.OUTCOME.UNRESOLVED]: 'unresolved', [trace.OUTCOME.FAILED]: 'failed' }[finalOutcome]
 
-  const out = { turns: 0, interrupted: 0, unresolved: 0, failed: 0, recovered: 0, cleared: false, reason }
+  const out = { turns: 0, interrupted: 0, unresolved: 0, failed: 0, recovered: 0, cleared: false, reason, evidenceTaken: 0 }
   /* 该会话的全部账本（含各 phase） */
-  for (const turn of trace.turnsOfSession(sessionId)) {
+  const turns = trace.turnsOfSession(sessionId)
+
+  /*
+   * ★ **第一步：采证据**（在任何 outcome 被改写、任何账本被删之前）。
+   *   门禁没开（正式 Harbor）→ 一条都不采，`evidenceSink` 保持原样。
+   */
+  const sink = Array.isArray(ids.evidenceSink) ? ids.evidenceSink : null
+  if (sink && evidence.gateOpen()) {
+    for (const turn of turns) {
+      sink.push(
+        evidence.snapshotFor(turn, {
+          sessionId,
+          reason,
+          taskId: String(ids.taskId ?? ''),
+          activeTurns: trace.activeTurnCount(),
+          pendingFailures: trace.pendingFailureCount(),
+        }),
+      )
+      out.evidenceTaken += 1
+    }
+  }
+
+  /* 第二步：结算还没解决的失败轨迹 */
+  for (const turn of turns) {
     out.turns += turn.failures.size
     for (const one of turn.failures.values()) {
       if (one.outcome === trace.OUTCOME.RECOVERED) {
@@ -202,7 +245,7 @@ function finishRequest(ids = {}) {
       }
     }
   }
-  /* 先结算再清 —— 直接丢会让「这次是被停掉的」这个事实消失 */
+  /* 第三步：清账 —— 直接丢会让「这次是被停掉的」这个事实消失 */
   out.cleared = trace.endTurnsBySession(sessionId) > 0
   endRequest(sessionId)
   return out

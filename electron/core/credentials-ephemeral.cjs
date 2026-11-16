@@ -35,6 +35,40 @@ const ENV = 'HARBOR_E2E_EPHEMERAL_CREDENTIALS'
 let memo = null
 
 /**
+ * **生产门禁**（第三阶段补正）—— 三条同时成立才允许启用进程内凭证：
+ *
+ *   ① `HARBOR_UNIT_TEST === '1'`（不是正式运行）
+ *   ② `HARBOR_UNIT_TEST_DATA_DIR` 解析后**落在** `data/harbor-test/runs/` 内
+ *      （用 `path.relative` 判，不用前缀 `startsWith` —— `runs-evil` 绕不过去）
+ *   ③ 环境变量存在且能解析成 `{ref: 非空字符串}`
+ *
+ * 任何一条不成立 → `active()` 为 false、`get()` 返空（走原文件逻辑）、
+ * `has()` 不认、`set()` 不因测试变量而拒写。正式 Harbor 行为与改动前逐字节一致。
+ *
+ * ⚠️ 懒 require `paths.cjs`：它不依赖 electron，但这里只在需要时加载，
+ *   避免启动阶段多一次模块求值。
+ */
+function gateOpen() {
+  if (process.env.HARBOR_UNIT_TEST !== '1') return false
+  const raw = String(process.env.HARBOR_UNIT_TEST_DATA_DIR ?? '')
+  if (!raw) return false
+  try {
+    const path = require('node:path')
+    /* 与 `paths.cjs` 同一个口径：允许的根是 `<真实数据根>/harbor-test/runs` */
+    const real = path.resolve(require('./paths.cjs').DIRS.data)
+    const mine = path.resolve(raw)
+    /* `DIRS.data` 此刻**就是** mine（paths 已校验过它在 runs 内），再独立复核路径段 */
+    if (mine !== real) return false
+    const segs = mine.split(path.sep).filter(Boolean)
+    const at = segs.lastIndexOf('runs')
+    return at > 0 && String(segs[at - 1]).toLowerCase() === 'harbor-test'
+  } catch {
+    /* 路径解析失败 → 当成门禁关闭（宁可不给凭证，也不在不可判定的情况下启用） */
+    return false
+  }
+}
+
+/**
  * 解析环境变量（只做一次）。
  *
  * 解析失败按「没设」处理：验收工具自己会报 `REAL_MODEL_NOT_RUN`，
@@ -45,6 +79,8 @@ let memo = null
 function parse() {
   if (memo !== null) return memo
   memo = {}
+  /* 门禁不开 → 一条都不认（正式 Harbor 走这条，行为与改动前一致） */
+  if (!gateOpen()) return memo
   const raw = process.env[ENV]
   if (!raw) return memo
   let parsed
@@ -90,9 +126,14 @@ function active() {
   return Object.keys(parse()).length > 0
 }
 
+/** 门禁状态（自检用：证明「只设变量不开测试模式」不生效） */
+function gate() {
+  return gateOpen()
+}
+
 /** 仅供自检：清掉缓存（生产路径不会调它） */
 function resetCache() {
   memo = null
 }
 
-module.exports = { ENV, has, get, active, resetCache }
+module.exports = { ENV, has, get, active, gate, resetCache }

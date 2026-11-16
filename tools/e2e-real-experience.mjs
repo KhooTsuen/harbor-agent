@@ -96,40 +96,64 @@ function selfcheck() {
   rec('主入口不打印 Key', !/console\.log\([^)]*ENV\.key\b/.test(selfSrc))
   rec('判据模块与磁盘/进程无关（纯计算）', !/require\(['"]node:fs/.test(judgeSrc) && !/process\.env/.test(judgeSrc))
 
-  /* ② 场景 C 判据：脏证据必须 FAIL，且精确定位到「B 认领了 A」 */
+  /* ② 场景 C 判据：脏证据必须 FAIL，且精确定位到「B 收到了 A 的经验」 */
+  const failA = { failureId: 'f-A', tool: 'read_file', target: 'missing-a.txt', toolCallId: 'call-A', fixToolCallId: 'fix-A', verifyToolCallId: 'ver-A' }
+  const failB = { failureId: 'f-B', tool: 'run_shell', target: 'no-such-b.txt', toolCallId: 'call-B', fixToolCallId: '', verifyToolCallId: '' }
   const badC = judge.judgeC({
     ran: true,
+    evidenceTaken: 1,
+    failures: [failA, failB],
     failureIdA: 'f-A',
     failureIdB: 'f-B',
+    toolCallIdA: 'call-A',
+    toolCallIdB: 'call-B',
     experienceIdA: 'expA',
     experienceIdB: 'expB',
-    postFailureBindings: [{ failureId: 'f-A', id: 'expA' }],
-    queryA: [{ id: 'expA', source: 'post_failure' }],
-    queryB: [{ id: 'expA', source: 'pre_request' }],
-    verifsOfABeforeB: 1,
-    verifsOfAAfterB: 1,
+    postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
+    delivery: [
+      { source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' },
+      { source: 'pre_request', experienceId: 'expA', failureId: 'f-B', target: 'missing-b.txt', toolCallId: 'call-B' },
+    ],
+    deliveredToA: ['expA'],
+    deliveredToB: ['expA'],
+    deliveredPreRequest: ['expA'],
+    unboundPostFailure: 0,
+    endReason: 'completed',
+    countersBeforeCleanup: { delivery: 2 },
+    verificationsOfA: 0,
     activeTurnsAfter: 0,
     pendingAfter: 0,
   })
-  rec('★★ 场景 C 判据抓得住「B 认领了 A 的经验」', badC.level === LEVEL.FAIL, badC.level)
-  const leak = badC.checks.find((one) => one.name.includes('查 B 不会得到 A'))
+  rec('★★ 场景 C 判据抓得住「B 收到了 A 的经验」', badC.level === LEVEL.FAIL, badC.level)
+  const leak = badC.checks.find((one) => one.name.includes('没有 A 的那条'))
   rec('★★ 它精确定位到那条泄漏', leak?.pass === false, leak?.detail ?? '')
 
   /* ③ 干净证据必须 PASS（证明判据不是「一律红」） */
   const goodC = judge.judgeC({
     ran: true,
+    evidenceTaken: 1,
+    failures: [failA, failB],
     failureIdA: 'f-A',
     failureIdB: 'f-B',
+    toolCallIdA: 'call-A',
+    toolCallIdB: 'call-B',
     experienceIdA: 'expA',
     experienceIdB: 'expB',
     postFailureBindings: [
-      { failureId: 'f-A', id: 'expA' },
-      { failureId: 'f-B', id: 'expB' },
+      { failureId: 'f-A', experienceId: 'expA' },
+      { failureId: 'f-B', experienceId: 'expB' },
     ],
-    queryA: [{ id: 'expA', source: 'post_failure' }],
-    queryB: [{ id: 'expB', source: 'post_failure' }],
-    verifsOfABeforeB: 1,
-    verifsOfAAfterB: 1,
+    delivery: [
+      { source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' },
+      { source: 'post_failure', experienceId: 'expB', failureId: 'f-B', target: 'missing-b.txt', toolCallId: 'call-B' },
+    ],
+    deliveredToA: ['expA'],
+    deliveredToB: ['expB'],
+    deliveredPreRequest: [],
+    unboundPostFailure: 0,
+    endReason: 'completed',
+    countersBeforeCleanup: { delivery: 2 },
+    verificationsOfA: 0,
     activeTurnsAfter: 0,
     pendingAfter: 0,
   })
@@ -138,15 +162,23 @@ function selfcheck() {
   /* ④ 无归属绑定必须被抓出来 */
   const orphan = judge.judgeC({
     ran: true,
+    evidenceTaken: 1,
+    failures: [failA, failB],
     failureIdA: 'f-A',
     failureIdB: 'f-B',
+    toolCallIdA: 'call-A',
+    toolCallIdB: 'call-B',
     experienceIdA: 'expA',
     experienceIdB: 'expB',
-    postFailureBindings: [{ failureId: '', id: 'expX' }],
-    queryA: [],
-    queryB: [],
-    verifsOfABeforeB: 0,
-    verifsOfAAfterB: 0,
+    postFailureBindings: [{ failureId: '', experienceId: 'expX' }],
+    delivery: [],
+    deliveredToA: [],
+    deliveredToB: [],
+    deliveredPreRequest: [],
+    unboundPostFailure: 1,
+    endReason: 'completed',
+    countersBeforeCleanup: { delivery: 0 },
+    verificationsOfA: 0,
     activeTurnsAfter: 0,
     pendingAfter: 0,
   })
@@ -213,7 +245,17 @@ async function runScenarios() {
   }
 
   if (cleanupFailed) return 4
-  return reports.some((one) => one.level === LEVEL.FAIL) ? 1 : 0
+  /*
+   * ★ 退出码优先级（第三阶段补正，实测缺陷：子进程 BLOCKED 时顶层曾返回 0）：
+   *   4 清理失败 → 3 任一 BLOCKED → 2 全部 NOT_RUN → 1 任一已执行 FAIL → 0 达各自等级
+   *   混合结果里**只要有一个 BLOCKED，就不许退 0**。
+   */
+  const levels = reports.map((one) => one.level)
+  if (levels.includes(LEVEL.BLOCKED)) return 3
+  if (levels.length > 0 && levels.every((one) => one === LEVEL.NOT_RUN)) return 2
+  if (levels.includes(LEVEL.NOT_RUN)) return 3
+  if (levels.includes(LEVEL.FAIL)) return 1
+  return 0
 }
 
 /* ── 入口 ──

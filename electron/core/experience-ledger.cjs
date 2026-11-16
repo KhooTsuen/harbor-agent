@@ -56,6 +56,12 @@ function beginTurn(ids = {}) {
       injected: new Map(),
       /* 失败后才注入的（`failureId|id` → { at, failureId }），与上面刻意分开 */
       postFailure: new Map(),
+      /*
+       * ★ **实际交付记录**（第三阶段补正）：提示装配那一刻「这批经验真的交给模型了」。
+       *   与上面两个 Map 的区别：那两个回答「谁被选中过」，这里回答「谁真的进了这一轮上下文」。
+       *   只在测试证据快照里被读（`experience-evidence`），随账本一起清掉。
+       */
+      delivery: [],
       /* 失败轨迹：failureId → 轨迹 */
       failures: new Map(),
       /* 用户否定过哪些做法（按指纹） */
@@ -130,6 +136,44 @@ function resetAll() {
   ledger.clear()
 }
 
+/**
+ * 记一条**实际交付**：提示装配时「这批经验真的进了这一轮上下文」。
+ *
+ * ★ 与 `noteInjected` / `notePostFailureInjected` 的分工：
+ *   · `injected`  = 请求开始前被选中的（采用判定的依据）
+ *   · `postFailure` = 某次失败后被选中的（绑定 failureId）
+ *   · `delivery`  = **这两类里，真正写进提示正文、交给模型的那批**
+ *   前两者回答「候选是谁」，这里回答「模型实际收到了谁」——场景 C 要的证据是后者。
+ *
+ * @param {object} turn
+ * @param {{ source?: string, experienceId?: string, at?: number, failureId?: string,
+ *           target?: string, toolCallId?: string, reasons?: string[] }[]} entries
+ * @returns {number} 记了几条
+ */
+function noteDelivery(turn, entries = []) {
+  if (!turn) return 0
+  turn.delivery = Array.isArray(turn.delivery) ? turn.delivery : []
+  const at = Date.now()
+  let n = 0
+  for (const one of Array.isArray(entries) ? entries : []) {
+    const id = String(one?.experienceId ?? '')
+    const source = String(one?.source ?? '')
+    if (!id || !source) continue
+    turn.delivery.push({
+      source,
+      experienceId: id,
+      at: Number(one?.at ?? at),
+      /* 只有 post_failure 才带（pre_request 没有对应失败） */
+      failureId: String(one?.failureId ?? ''),
+      target: String(one?.target ?? ''),
+      toolCallId: String(one?.toolCallId ?? ''),
+      reasons: Array.isArray(one?.reasons) ? one.reasons.map(String) : [],
+    })
+    n += 1
+  }
+  return n
+}
+
 module.exports = {
   OUTCOME,
   NON_SETTLE,
@@ -142,5 +186,6 @@ module.exports = {
   activeTurnCount,
   pendingFailureCount,
   turnCountOfSession,
+  noteDelivery,
   resetAll,
 }

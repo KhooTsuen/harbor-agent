@@ -35,7 +35,17 @@ export async function run() {
   }
 
   const saved = process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS
+  const savedUnit = process.env.HARBOR_UNIT_TEST
+  const savedDir = process.env.HARBOR_UNIT_TEST_DATA_DIR
   const REF = 'provider:selftest-ephemeral'
+  /*
+   * ★ 第三阶段补正：进程内凭证现在有**三重门禁**（测试模式 + 数据根在 runs 内 + 变量格式）。
+   *   这一组要验「设了就生效」，所以得把前两条摆成开门状态 —— 它们本身就是生产环境的开关。
+   */
+  const openGate = () => {
+    process.env.HARBOR_UNIT_TEST = '1'
+    process.env.HARBOR_UNIT_TEST_DATA_DIR = join(ROOT, 'data', 'harbor-test', 'runs', 'selftest-241')
+  }
 
   try {
     /* ══════════════════════════════════════════════════════════
@@ -44,6 +54,7 @@ export async function run() {
     group('真实模型验收 / ① 进程内凭证：不设环境变量时行为不变')
 
     delete process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS
+    openGate()
     {
       const m = fresh()
       check('★★ 没设环境变量 → active() 为 false（生产行为零变化）', m.eph.active() === false)
@@ -52,11 +63,12 @@ export async function run() {
 
     group('真实模型验收 / ② 进程内凭证：设了才生效')
 
-    process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS = JSON.stringify({ [REF]: 'sk-selftest-ephemeral-value' })
+    openGate()
+    process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS = JSON.stringify({ [REF]: 'duMMy-selftest-ephemeral-NOT-A-KEY' })
     {
       const m = fresh()
       check('★★ 设了 → active() 为 true', m.eph.active() === true)
-      check('★★ get() 拿到进程内的值', m.cred.get(REF) === 'sk-selftest-ephemeral-value')
+      check('★★ get() 拿到进程内的值', m.cred.get(REF) === 'duMMy-selftest-ephemeral-NOT-A-KEY')
       check('★★ has() 也认为有（否则发请求前会被当成「没填 Key」）', m.cred.has(REF) === true)
       let rejected = false
       try {
@@ -78,7 +90,7 @@ export async function run() {
     ]) {
       process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS = raw
       const m = fresh()
-      check(`坏输入（${label}）→ 不被当成 Key`, m.eph.active() === false && m.cred.get(REF) !== 'sk-selftest-ephemeral-value')
+      check(`坏输入（${label}）→ 不被当成 Key`, m.eph.active() === false && m.cred.get(REF) !== 'duMMy-selftest-ephemeral-NOT-A-KEY')
     }
 
     /* ══════════════════════════════════════════════════════════
@@ -86,28 +98,39 @@ export async function run() {
        ══════════════════════════════════════════════════════════ */
     group('真实模型验收 / ④ 场景 C 判据：脏证据必须红')
     const judge = require(judgePath)
+    /* ★ 第三阶段补正后的判据读的是「实际交付」+ 目标/toolCallId，夹具随之更新 */
+    const failA = { failureId: 'f-A', tool: 'read_file', target: 'missing-a.txt', toolCallId: 'call-A', fixToolCallId: 'fix-A', verifyToolCallId: 'ver-A' }
+    const failB = { failureId: 'f-B', tool: 'run_shell', target: 'no-such-b.txt', toolCallId: 'call-B', fixToolCallId: '', verifyToolCallId: '' }
     const base = {
       ran: true,
+      evidenceTaken: 1,
+      failures: [failA, failB],
       failureIdA: 'f-A',
       failureIdB: 'f-B',
+      toolCallIdA: 'call-A',
+      toolCallIdB: 'call-B',
       experienceIdA: 'expA',
       experienceIdB: 'expB',
-      verifsOfABeforeB: 1,
-      verifsOfAAfterB: 1,
+      unboundPostFailure: 0,
+      endReason: 'completed',
+      verificationsOfA: 0,
       activeTurnsAfter: 0,
       pendingAfter: 0,
+      countersBeforeCleanup: { delivery: 2 },
     }
 
     {
       /* 让 B 看到 A 的经验，并伪装成「请求前注入」—— 这正是第四轮那个串账缺陷的形状 */
       const dirty = judge.judgeC({
         ...base,
-        postFailureBindings: [{ failureId: 'f-A', id: 'expA' }],
-        queryA: [{ id: 'expA', source: 'post_failure' }],
-        queryB: [{ id: 'expA', source: 'pre_request' }],
+        postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
+        delivery: [{ source: 'pre_request', experienceId: 'expA', failureId: 'f-B', target: 'no-such-b.txt', toolCallId: 'call-B' }],
+        deliveredToA: ['expA'],
+        deliveredToB: ['expA'],
+        deliveredPreRequest: ['expA'],
       })
-      check('★★★ 串账（B 认领 A 的经验）→ 判 FAIL', dirty.level === judge.LEVEL.FAIL)
-      const leak = dirty.checks.find((one) => one.name.includes('查 B 不会得到 A'))
+      check('★★★ 串账（B 收到 A 的经验）→ 判 FAIL', dirty.level === judge.LEVEL.FAIL)
+      const leak = dirty.checks.find((one) => one.name.includes('没有 A 的那条'))
       check('★★ 并且精确定位到那条泄漏', leak?.pass === false, String(leak?.detail ?? ''))
     }
     {
@@ -115,9 +138,11 @@ export async function run() {
       const same = judge.judgeC({
         ...base,
         failureIdB: 'f-A',
-        postFailureBindings: [{ failureId: 'f-A', id: 'expA' }],
-        queryA: [{ id: 'expA', source: 'post_failure' }],
-        queryB: [{ id: 'expA', source: 'post_failure' }],
+        postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
+        delivery: [{ source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' }],
+        deliveredToA: ['expA'],
+        deliveredToB: [],
+        deliveredPreRequest: [],
       })
       check('★★ 两个 failureId 相同 → 判 FAIL', same.level === judge.LEVEL.FAIL)
     }
@@ -125,9 +150,12 @@ export async function run() {
       /* 无归属绑定（failureId 为空）→ 红 */
       const orphan = judge.judgeC({
         ...base,
-        postFailureBindings: [{ failureId: '', id: 'expX' }],
-        queryA: [],
-        queryB: [],
+        postFailureBindings: [{ failureId: '', experienceId: 'expX' }],
+        delivery: [],
+        deliveredToA: [],
+        deliveredToB: [],
+        deliveredPreRequest: [],
+        unboundPostFailure: 1,
       })
       check('★ 无归属的失败后注入 → 判 FAIL', orphan.level === judge.LEVEL.FAIL)
     }
@@ -137,11 +165,16 @@ export async function run() {
         ...base,
         activeTurnsAfter: 1,
         postFailureBindings: [
-          { failureId: 'f-A', id: 'expA' },
-          { failureId: 'f-B', id: 'expB' },
+          { failureId: 'f-A', experienceId: 'expA' },
+          { failureId: 'f-B', experienceId: 'expB' },
         ],
-        queryA: [{ id: 'expA', source: 'post_failure' }],
-        queryB: [{ id: 'expB', source: 'post_failure' }],
+        delivery: [
+          { source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' },
+          { source: 'post_failure', experienceId: 'expB', failureId: 'f-B', target: 'no-such-b.txt', toolCallId: 'call-B' },
+        ],
+        deliveredToA: ['expA'],
+        deliveredToB: ['expB'],
+        deliveredPreRequest: [],
       })
       check('★★ 收尾后账本没清 → 判 FAIL', leftover.level === judge.LEVEL.FAIL)
     }
@@ -151,11 +184,16 @@ export async function run() {
       const good = judge.judgeC({
         ...base,
         postFailureBindings: [
-          { failureId: 'f-A', id: 'expA' },
-          { failureId: 'f-B', id: 'expB' },
+          { failureId: 'f-A', experienceId: 'expA' },
+          { failureId: 'f-B', experienceId: 'expB' },
         ],
-        queryA: [{ id: 'expA', source: 'post_failure' }],
-        queryB: [{ id: 'expB', source: 'post_failure' }],
+        delivery: [
+          { source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' },
+          { source: 'post_failure', experienceId: 'expB', failureId: 'f-B', target: 'no-such-b.txt', toolCallId: 'call-B' },
+        ],
+        deliveredToA: ['expA'],
+        deliveredToB: ['expB'],
+        deliveredPreRequest: [],
       })
       check('★★★ 干净证据 → REAL_MODEL_PASS', good.level === judge.LEVEL.REAL, good.level)
       check('它的每一条断言都过了', good.checks.every((one) => one.pass), JSON.stringify(good.checks.filter((one) => !one.pass)))
@@ -199,6 +237,10 @@ export async function run() {
     /* 恢复环境变量：这一组只是探针，不能把状态漏给后面的组 */
     if (saved === undefined) delete process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS
     else process.env.HARBOR_E2E_EPHEMERAL_CREDENTIALS = saved
+    if (savedUnit === undefined) delete process.env.HARBOR_UNIT_TEST
+    else process.env.HARBOR_UNIT_TEST = savedUnit
+    if (savedDir === undefined) delete process.env.HARBOR_UNIT_TEST_DATA_DIR
+    else process.env.HARBOR_UNIT_TEST_DATA_DIR = savedDir
     fresh()
   }
 }

@@ -1,5 +1,100 @@
 ## [未发布]
 
+### 修复：真实运行证据链（证据在清账前采集，BLOCKED 不再退 0）
+
+第三阶段的验收工具存在一个**会让红灯变绿**的结构缺陷：`loop.run()` 返回之前，
+`loop-run.cjs` 的 `finally` 已经把因果账本清干净了；而 bootstrap 在返回**之后**才
+`turnOf()` 取证 —— 那时 `currentRequest()` 已空 → `markRequest` 新建 requestId →
+`beginTurn` **新建一本空账本**。于是它读到的永远是空账本（`injected` 0、`failures` 0），
+而「空数组 `every()` 为真」让判据看起来是绿的。这就是「证据链在取证那一刻已经断了」。
+
+同时实证了第二个问题：子进程返回 `BLOCKED` 时顶层仍可能退 0
+（假 Key + `file://example.com` 复现过：报告写 BLOCKED，退出码却是 0）。
+
+#### ① 证据在清账前采集，随结果返回
+
+- 新增 `electron/core/experience-evidence.cjs`：**只读结构化快照**（169 行）。
+  三重门禁同时成立才生成 —— `HARBOR_UNIT_TEST=1` + 数据根在 `data/harbor-test/runs/`
+  内（用 `path.relative` 判路径段，`runs-evil` 绕不过去）+ 调用方显式请求。
+- `experience-causal.finishRequest()` 改成**三步固定顺序**：采快照 → 结算 pending → 清账。
+  快照 push 进调用方给的 `evidenceSink`（同一数组引用，`return` 里就持有它）。
+- `loop-run.cjs` 新增 `captureEvidence: true` 选项；只有验收工具传它，
+  正式 Harbor 不传 → `evidenceSink` 为 `null` → 一条都不采。
+- bootstrap 改为**只读 `result.evidence`**，删掉事后 `turnOf()` / `finishRequest()` 的两行。
+
+快照只留结构事实（sessionId / requestId / failureId / toolCallId / toolName /
+归一化 target / experienceId / 注入来源 / repair 与 verifier 的调用 id / 清账前计数 /
+结束原因），**不含**正文、Key、完整工具输出、文件内容。
+
+#### ② 「实际交付」单独记，不是事后查询
+
+账本新增 `delivery: []` 与 `noteDelivery()`。`noteInjected`（请求前注入）与
+`notePostFailureInjected`（失败后注入）在把经验写进提示正文的那一刻各记一条，
+带 `source` / `experienceId` / `at` / `failureId` / `target` / `toolCallId`。
+场景 C 的判据读它 —— 这是「模型实际收到了谁」，不是「事后调用查询函数理论上会返回谁」。
+
+⚠️ 这一条**实测抓到一个真 bug**：我先在 `experience-causal` 里调了 `trace.noteDelivery`，
+但忘了从 `experience-trace` 导出它 → `afterRun` 的 `catch` 把
+`trace.noteDelivery is not a function` **静默吞掉** → `delivery` 恒为空而判据全绿。
+诊断脚本（`tmp/diag-c.cjs`）打出那行 WARN 才现形。
+
+#### ③ 场景 C 按目标/工具匹配 A/B
+
+- 不再用 `failures.keys()` 的前两个（模型换顺序、重试、多出第三次失败就错判）。
+  改为按归一化 target 找 A 链、按工具找 B 链，各自绑定 `toolCallId`。
+- 夹具把两条链改成**不同工具**（`read_file` / `run_shell`）：旧版两条都是
+  `read_file` + 只差一个字母的路径（`missing-a` / `missing-b`），文本相似度 >0.9 →
+  B 失败时把 A 的经验也召回了。那是「跨目标参考」的召回设计（换文件也能召回），
+  不是 `failureId` 串账 —— 但它让场景 C 测不出真正要证的东西。
+- 判据扩到 18 条，含：证据真的采到了、快照里有失败轨迹（不是空账本）、
+  A/B 各绑正确目标与 toolCallId、B 的实际交付无 A 的经验（**不论来源标成什么**）、
+  A 的正对照、B 没给 A 加验证、repair ≠ verifier、清账后 0/0、无无归属绑定。
+
+#### ④ 退出码契约（BLOCKED 不许退 0）
+
+优先级：`4` 清理失败 → `3` 任一 BLOCKED → `2` 全部 NOT_RUN → `1` 任一 FAIL → `0` 达各自等级。
+混合结果里只要有一个 BLOCKED 就不退 0。
+`runBootstrap` 补上 `error` 监听、超时显式记 `blocked`（不再只 `kill()` 后靠 `null` 猜）。
+
+#### ⑤ 临时凭证三重门禁
+
+`credentials-ephemeral` 新增 `gateOpen()`：`HARBOR_UNIT_TEST=1` +
+`HARBOR_UNIT_TEST_DATA_DIR` 落在 `data/harbor-test/runs/` 内（`path.relative` 判，
+不用 `startsWith`）+ 变量格式正确，三条同时成立才生效。任一条不成立 → `active()` false、
+`get()` 返空走原文件逻辑、`has()` 不认、`set()` 不因测试变量拒写。
+正式 Harbor 行为与改动前逐字节一致。
+
+#### ⑥ 隔离目录与清理
+
+- 目录名加 PID + 随机值（`real-exp-<时间戳>-<pid>-<rand>-<场景>`），并发不互相覆盖。
+- `cleanup` 改用 `path.relative` + `isAbsolute` 判是否在隔离根内（`runs-evil` 拒绝删除），
+  只删 `created` 里那些，残留如实报路径并以退出码 4 结束。
+
+#### 验证
+
+| 项 | 结果 |
+|---|---|
+| `--selfcheck` | **11 项 0 失败** |
+| 定向探针（快照/门禁/退出码/清理） | **26 项 0 失败** |
+| 241 + 242 自检组 | **44 项 0 失败** |
+| 完整 bootstrap 集成测试（脚本化上游，不联网） | **23 项 0 失败 · SCRIPT_ONLY_PASS** |
+| 经验全组 193–197 + 231–242 | **475 项 0 失败** |
+
+集成测试实测证据（`tools/e2e-real-experience-scripted.cjs`）：
+`evidenceTaken=1`、快照里 2 条失败轨迹、`delivery` 带
+`failureId`/`target=missing-a.txt`/`toolCallId=call_r1`、
+A/B 两个非空不同 failureId、B 的交付里没有 A 的经验、
+`repair=call_r2` 与 `verifier=call_r3` 是两个不同调用、清账后 0/0、隔离目录已清理。
+
+#### 遗留（诚实记录）
+
+- **真实模型 A/B/C 仍是 `NOT_RUN`**：本轮按要求不索取、不设置、不运行真实 key。
+- 验收链路是 **Node 子进程里的正式 Core Loop**，不是桌面 UI 端到端 ——
+  证据等级因此只能到 `CORE_LOOP_REAL_MODEL_PASS` / `SCRIPT_ONLY_PASS`，
+  不能写成「Electron 真机验收」。
+- 场景 D 天花板固定 `SCRIPT_ONLY_PASS`（它验的是提示装配，模型还没被调用）。
+
+
 ### 功能：真实模型经验闭环验收工具（凭证只在进程内）
 
 第三阶段的验收卡在一个地方：要跑真实模型就得有 Key，而 Key 一个字都不许落进文件。

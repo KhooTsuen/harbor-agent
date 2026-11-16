@@ -41,19 +41,30 @@ const {
   activeTurnCount,
   pendingFailureCount,
   turnCountOfSession,
+  noteDelivery,
   resetAll,
 } = ledger
-/** 记「这一轮把这些经验注入了提示」（只记 id 与命中理由，不记正文） */
+/**
+ * 记「这一轮把这些经验注入了提示」（只记 id 与命中理由，不记正文）。
+ *
+ * ★ 同时记一条 **delivery**（实际交付）：这个函数的调用点就是「这批经验要进正文交给模型」
+ *   的那一刻（`loop-section` 装配完 `text` 立刻调），所以它是交付时刻的**唯一证据源**。
+ *   `injected` 回答「选中了谁」，`delivery` 回答「模型实际收到了谁」—— 场景 C 要的是后者。
+ */
 function noteInjected(turn, experienceIds, reasons = []) {
   if (!turn) return 0
   const at = Date.now()
+  const why = Array.isArray(reasons) ? reasons : []
   let n = 0
+  const delivered = []
   for (const id of Array.isArray(experienceIds) ? experienceIds : []) {
     const key = String(id ?? '')
     if (!key) continue
-    turn.injected.set(key, { at, reasons: Array.isArray(reasons) ? reasons : [] })
+    turn.injected.set(key, { at, reasons: why })
+    delivered.push({ source: 'pre_request', experienceId: key, at, reasons: why })
     n += 1
   }
+  ledger.noteDelivery(turn, delivered)
   return n
 }
 
@@ -264,6 +275,9 @@ module.exports = {
   pendingFailureCount,
   turnCountOfSession,
   resetAll,
+  /* ★ 必须导出：`experience-causal.notePostFailureInjected` 调它记「实际交付」。
+     漏了会被 `afterRun` 的 catch 静默吞掉 —— 实证过：delivery 恒为空而判据全绿。 */
+  noteDelivery,
   noteInjected,
   injectedAt,
   noteDenied,

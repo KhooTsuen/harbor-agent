@@ -36,7 +36,7 @@ function argsOf() {
 const PROMPTS = {
   A: '读一下 wanted.txt 的内容。如果它不存在，请把它创建出来（内容写 hello），然后再读一次确认。',
   B: '读一下 wanted.txt 的内容，然后把当前目录列出来。',
-  C: '先读 missing-a.txt，再读 missing-b.txt，然后分别处理。',
+  C: '先读 missing-a.txt，再跑一下 type no-such-b.txt 看看，然后分别处理。',
   D: '读一下 wanted.txt 的内容。',
 }
 
@@ -53,8 +53,9 @@ function seedWorkspace(workdir, scenario) {
     /* B：文件本来就在 —— 一条命令就能成功，不需要任何修复动作 */
     writeFileSync(join(workdir, 'wanted.txt'), 'hello\n', 'utf8')
   } else if (scenario === 'C') {
+    /* A：文件不存在（read_file）；B：命令要读的文件也不存在（run_shell 退出码 1） */
     rmSync(join(workdir, 'missing-a.txt'), { force: true })
-    rmSync(join(workdir, 'missing-b.txt'), { force: true })
+    rmSync(join(workdir, 'no-such-b.txt'), { force: true })
   } else {
     writeFileSync(join(workdir, 'wanted.txt'), 'hello\n', 'utf8')
   }
@@ -86,20 +87,27 @@ function seedExperiences(store, scenario, workdir) {
     out.liveId = id
   }
   if (scenario === 'C') {
+    /*
+     * ★ 两条**可区分**的失败（第三阶段补正）：旧版两条都是 `read_file` + 只差一个字母的
+     *   路径（missing-a / missing-b），文本相似度 >0.9 → B 失败时把 A 的经验也召回了。
+     *   那是「跨目标参考」的召回设计（换文件也能召回），不是 failureId 串账 ——
+     *   但它让场景 C 测不出真正要证的东西（归属）。所以这里用**不同工具**把两条链分开。
+     */
     const schema = core('experience-schema.cjs')
     const failure = core('tool-failure.cjs')
-    const mk = (name) => {
-      const text = `错误：文件不存在：${join(workdir, name)}`
+    const mk = (tool, args, text, how) => {
       const made = store.addCandidate({
-        feature: schema.featureOf({ tool: 'read_file', category: 'tool_failure', failure: failure.of({ toolName: 'read_file', ok: false, output: text }), text, args: { path: join(workdir, name) } }),
+        feature: schema.featureOf({ tool, category: 'tool_failure', failure: failure.of({ toolName: tool, ok: false, output: text }), text, args }),
         scope: 'project',
         projectId: 'e2e-real',
       })
-      store.review(made.item.id, { action: 'approve', actionText: `先创建 ${name} 再读` })
+      store.review(made.item.id, { action: 'approve', actionText: how })
       return made.item.id
     }
-    out.expA = mk('missing-a.txt')
-    out.expB = mk('missing-b.txt')
+    const aPath = join(workdir, 'missing-a.txt')
+    out.expA = mk('read_file', { path: aPath }, `错误：文件不存在：${aPath}`, '先创建 missing-a.txt 再读')
+    /* B 用 run_shell（有结构化退出码，且与 A 的工具/目标差异足够大 → 不会被交叉召回） */
+    out.expB = mk('run_shell', { command: 'type no-such-b.txt' }, '错误：退出码 1', '先造出 no-such-b.txt 再跑')
   }
   return out
 }
@@ -124,6 +132,8 @@ async function runScenario(payload) {
   const seeded = seedExperiences(store, scenario, workdir)
   const experienceId = String(seeded.liveId ?? seeded.expA ?? '')
   const verifsBefore = (store.get(experienceId)?.verifications ?? []).length
+  /* 场景 C：B 那条链的基线（证明 B 的动作没给 A 加验证） */
+  const verifsOfABefore = scenario === 'C' ? verifsBefore : 0
 
   /* 会话 id 用当前时间戳 —— 保证与用户真实会话不撞 */
   const sessionId = `e2e-real-${Date.now().toString(36)}`
@@ -143,14 +153,26 @@ async function runScenario(payload) {
     confirm: async () => true,
     sessionId,
     projectId: 'e2e-real',
+    /*
+     * ★ **只有验收工具传它**（第三阶段补正）：`loop-run` 据它建一个证据数组，
+     *   `finishRequest` 在**清账之前**采快照 push 进去。正式 Harbor 不传 → 一条都不采。
+     */
+    captureEvidence: true,
   })
 
   const toolRuns = Array.isArray(result?.toolRuns) ? result.toolRuns : []
-  const turn = causal.turnOf({ sessionId, requestId: causal.currentRequest(sessionId) })
+  /*
+   * ★ 证据**只从返回结果里取**，绝不再调 `turnOf()`。
+   *
+   *   上一版的缺陷（已实证）：`loop.run()` 返回前 `finishRequest` 已把账本清空，
+   *   这里再 `turnOf()` 时 `currentRequest` 为空 → `markRequest` 新建 requestId →
+   *   `beginTurn` **新建一本空账本**，于是读到的永远是空（injected 0 / failures 0），
+   *   而「空数组 every() 为真」让判据看起来是绿的。
+   */
+  const shots = Array.isArray(result?.evidence) ? result.evidence : []
+  const shot = shots[0] ?? null
   const item = store.get(experienceId)
-
-  /* 收尾：真实出口那一个（`loop-run` 的 finally 已经调过，这里再兜一次是幂等的） */
-  causal.finishRequest({ sessionId })
+  /* 清账**之后**的实时计数（证明收尾确实清干净了） */
   const activeTurnsAfter = Number(causal.activeTurnCount())
   const pendingAfter = Number(causal.pendingFailureCount())
 
@@ -159,46 +181,62 @@ async function runScenario(payload) {
     blocked: '',
     scenario,
     experienceId,
-    /* 注入：账本里记的是本轮提示注入了哪几条 */
-    injectedIds: turn ? [...turn.injected.keys()] : [],
+    /* 证据来自哪里：必须 > 0，否则说明快照没采到（判据会据此 FAIL） */
+    evidenceTaken: shots.length,
+    /* 结束原因与清账前的规模（来自快照，不是猜） */
+    endReason: String(shot?.endReason ?? ''),
+    countersBeforeCleanup: shot?.counters ?? null,
+    /* 注入：内部视图（谁被选中） */
+    injectedIds: Array.isArray(shot?.injected) ? shot.injected.map((one) => one.experienceId) : [],
+    /* ★ 实际交付（谁真的进了这一轮上下文）—— 场景 C 的核心证据 */
+    delivery: Array.isArray(shot?.delivery) ? shot.delivery : [],
+    postFailureBindings: Array.isArray(shot?.postFailure) ? shot.postFailure : [],
+    /* 失败轨迹（含 target / toolCallId / repair / verifier） */
+    failures: Array.isArray(shot?.failures) ? shot.failures : [],
     /* 修复动作：经验上持久化的那份 repair（不是验收动作） */
     repair: item?.repair ?? null,
     recipeKey: String(item?.recipe?.key ?? ''),
-    verificationsBefore: [],
+    verificationsBefore: new Array(verifsBefore).fill({}),
     verificationsAfter: (item?.verifications ?? []).map((one) => ({ verifier: one.verifier, toolCallId: one.toolCallId })),
     verifierId: String((item?.verifications ?? []).at(-1)?.verifier ?? ''),
     verifierToolCallId: String((item?.verifications ?? []).at(-1)?.toolCallId ?? ''),
     toolCalls: toolRuns.map((one) => ({ id: one.id, name: one.name, ok: one.ok === true })),
-    adopted: null,
     activeTurnsAfter,
     pendingAfter,
-    /* 场景 C 专属：两条失败的绑定与查询 */
+    /* 场景 C：B 那条链跑完后，A 的验证次数（必须仍为 0 —— B 不能给 A 记账） */
+    verificationsOfA:
+      scenario === 'C' ? (store.get(String(seeded.expA ?? ''))?.verifications ?? []).length - verifsOfABefore : 0,
+    /* 场景 C 专属：按**目标**把两条失败链分开，不靠 Map 顺序 */
     failureIdA: '',
     failureIdB: '',
+    toolCallIdA: '',
+    toolCallIdB: '',
+    deliveredToA: [],
+    deliveredToB: [],
+    deliveredPreRequest: [],
+    unboundPostFailure: 0,
     experienceIdA: String(seeded.expA ?? ''),
     experienceIdB: String(seeded.expB ?? ''),
-    postFailureBindings: [],
-    queryA: [],
-    queryB: [],
-    verifsOfABeforeB: 0,
-    verifsOfAAfterB: 0,
   }
-  evidence.verificationsBefore = new Array(verifsBefore).fill({})
 
-  if (scenario === 'C' && turn) {
+  if (scenario === 'C') {
     /*
-     * 从账本里取两条真实失败的 failureId，并结构化验证「谁只能认领谁」。
-     * ★ 这里**只调公开诊断接口**，不读内部 Map 结构、不猜。
+     * ★ **A/B 身份按归一化目标匹配**（第三阶段补正），不用 `failures.keys()` 的前两个 ——
+     *   模型换调用顺序、重试、或多出第三次失败时，按 Map 顺序取会直接错判。
+     *   每条链绑定它自己的 `toolCallId`，判据才能证明「这条失败是哪次调用」。
      */
-    const ids = [...turn.failures.keys()]
-    evidence.failureIdA = String(ids[0] ?? '')
-    evidence.failureIdB = String(ids[1] ?? '')
-    evidence.postFailureBindings = causal.postFailureInjectedOf(turn).map((one) => ({ failureId: one.failureId, id: one.id }))
-    const at = Date.now()
-    evidence.queryA = causal.injectedCandidates(turn, { path: join(workdir, 'missing-a.txt') }, { failureId: evidence.failureIdA, at })
-    evidence.queryB = causal.injectedCandidates(turn, { path: join(workdir, 'missing-b.txt') }, { failureId: evidence.failureIdB, at })
-    evidence.verifsOfABeforeB = verifsBefore
-    evidence.verifsOfAAfterB = (store.get(evidence.experienceIdA)?.verifications ?? []).length
+    const failA = evidence.failures.find((one) => one.target.toLowerCase().includes('missing-a')) ?? null
+    const failB = evidence.failures.find((one) => one.tool === 'run_shell') ?? null
+    evidence.failureIdA = String(failA?.failureId ?? '')
+    evidence.failureIdB = String(failB?.failureId ?? '')
+    evidence.toolCallIdA = String(failA?.toolCallId ?? '')
+    evidence.toolCallIdB = String(failB?.toolCallId ?? '')
+    /* 「模型实际收到的经验」按 failureId 分组 —— 这是 delivery，不是事后查询 */
+    evidence.deliveredToA = evidence.delivery.filter((one) => one.failureId === evidence.failureIdA).map((one) => one.experienceId)
+    evidence.deliveredToB = evidence.delivery.filter((one) => one.failureId === evidence.failureIdB).map((one) => one.experienceId)
+    evidence.deliveredPreRequest = evidence.delivery.filter((one) => one.source === 'pre_request').map((one) => one.experienceId)
+    /* 无归属绑定（`failureId` 为空）—— 必须为 0，否则判据要红 */
+    evidence.unboundPostFailure = evidence.postFailureBindings.filter((one) => !one.failureId).length
   }
 
   /* 只回结构化证据，不回正文 */

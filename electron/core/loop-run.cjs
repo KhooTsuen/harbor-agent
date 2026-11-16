@@ -1,9 +1,8 @@
 /*
  * 一次运行的外壳：任务 + 改动事务 + 收尾（AG-011/AG-035/AG-040）
  *
- * 从 `loop.cjs` 搬出来的 —— 那边在 AG-040 加了预算之后贴到 343 行。
- * 分工：这个文件负责「一次运行的**开始与结束**」（建/复用任务、开事务、定状态），
- * `loop.cjs` 只负责中间那段循环。
+ * 从 `loop.cjs` 搬出来（那边 AG-040 加预算后贴到 343 行）。分工：这里管「一次运行
+ * 的**开始与结束**」（建/复用任务、开事务、定状态），`loop.cjs` 只管中间那段循环。
  */
 
 const log = require('./log.cjs')
@@ -30,6 +29,8 @@ async function run(options) {
      事务答「改了哪些文件、怎么整批撤」。都不进会话文件（会话是聊天记录）。 */
   const goal = String(options.goal ?? '')
   const sessionId = options.sessionId ?? ''
+  /* 测试证据通道：只有显式请求才建（正式 Harbor 为 null，一条都不采） */
+  const evidenceSink = options.captureEvidence === true ? [] : null
   /* Internal handoffs are not new human turns and cannot erase an approval denial. */
   if (options.collabSubStep !== true) gateDenied.allow(sessionId)
 
@@ -219,7 +220,8 @@ async function run(options) {
       log.warn(`记用量失败：${error instanceof Error ? error.message : error}`)
     }
 
-    return { ...result, taskId: task.id, changeSetId }
+    /* ★ 证据随结果返回（数组是引用：finally 里的 push 在这里读得到） */
+    return { ...result, taskId: task.id, changeSetId, evidence: evidenceSink ?? [] }
   } catch (error) {
     /* 中断/报错都算「没干完」—— 任务留着可恢复，事务不提交（还能整批撤） */
     const aborted = error instanceof Error && error.name === 'AbortError'
@@ -234,23 +236,19 @@ async function run(options) {
     throw error
   } finally {
     /*
-     * ★ 经验账本的**真实出口**：无论正常结束、用户停止、暂停、超时、轮数耗尽、
-     *   上游截断还是异常，都在这里收尾。
-     *
-     * ★ 第三轮验收缺口④：必须传**结构化结束原因** —— 旧实现一律不带原因，
-     *   收尾把所有 pending 都标成 `interrupted`，于是「正常跑完但没修完」
-     *   被冒充成「被中断」（两件不同的事实写成一件）。
-     *
-     * ★ 传的是 `sessionId` + 真实 `taskId`：`finishRequest` 的账本主键**不含 taskId**
-     *   （`experience-ledger.turnKeyOf`），所以这里传它只当诊断元数据，不会算错键。
-     *
-     * 失败不抛：收尾自己挂了不能盖住原本的返回值 / 异常。
+     * ★ 经验账本的**真实出口**（正常结束 / 停止 / 暂停 / 超时 / 轮数耗尽 / 截断 / 异常都走这里）。
+     *   · 必须传**结构化结束原因**，否则「正常跑完但没修完」会被冒充成「被中断」。
+     *   · `taskId` 只当诊断元数据（账本主键**不含它**，见 `experience-ledger.turnKeyOf`）。
+     *   · `evidenceSink` 在清账**之前**采快照（见 `experience-causal.finishRequest` 文件头）。
+     *   · 失败不抛：收尾自己挂了不能盖住原本的返回值 / 异常。
      */
     try {
       require('./experience-causal.cjs').finishRequest({
         sessionId: String(options.sessionId ?? ''),
         taskId: String(task.id ?? ''),
         reason: endReason,
+        /* ★ 清账**之前**在这里采快照（见 experience-causal.finishRequest 的文件头） */
+        evidenceSink,
       })
     } catch (err) {
       log.warn(`经验账本收尾失败（不影响结果）：${err instanceof Error ? err.message : err}`)
