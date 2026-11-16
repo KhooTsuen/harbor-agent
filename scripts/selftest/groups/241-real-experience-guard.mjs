@@ -113,7 +113,9 @@ export async function run() {
       experienceIdB: 'expB',
       unboundPostFailure: 0,
       endReason: 'completed',
-      verificationsOfA: 0,
+      /* ★ 新口径：B 之前 / B 之后的验证数（旧字段 verificationsOfA 已废） */
+      verificationsOfABeforeB: 0,
+      verificationsOfAAfterB: 0,
       activeTurnsAfter: 0,
       pendingAfter: 0,
       countersBeforeCleanup: { delivery: 2 },
@@ -121,7 +123,7 @@ export async function run() {
 
     {
       /* 让 B 看到 A 的经验，并伪装成「请求前注入」—— 这正是第四轮那个串账缺陷的形状 */
-      const dirty = judge.judgeC({
+      const dirty = judge.judgeC1({
         ...base,
         postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
         delivery: [{ source: 'pre_request', experienceId: 'expA', failureId: 'f-B', target: 'no-such-b.txt', toolCallId: 'call-B' }],
@@ -135,7 +137,7 @@ export async function run() {
     }
     {
       /* 两个 failureId 相同 → 也要红（否则「隔离」无从谈起） */
-      const same = judge.judgeC({
+      const same = judge.judgeC1({
         ...base,
         failureIdB: 'f-A',
         postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
@@ -148,7 +150,7 @@ export async function run() {
     }
     {
       /* 无归属绑定（failureId 为空）→ 红 */
-      const orphan = judge.judgeC({
+      const orphan = judge.judgeC1({
         ...base,
         postFailureBindings: [{ failureId: '', experienceId: 'expX' }],
         delivery: [],
@@ -161,7 +163,7 @@ export async function run() {
     }
     {
       /* 收尾没清账 → 红 */
-      const leftover = judge.judgeC({
+      const leftover = judge.judgeC1({
         ...base,
         activeTurnsAfter: 1,
         postFailureBindings: [
@@ -181,7 +183,7 @@ export async function run() {
 
     group('真实模型验收 / ⑤ 场景 C 判据：干净证据必须绿（防「一律红」）')
     {
-      const good = judge.judgeC({
+      const good = judge.judgeC1({
         ...base,
         postFailureBindings: [
           { failureId: 'f-A', experienceId: 'expA' },

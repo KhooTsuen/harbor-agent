@@ -221,7 +221,8 @@ async function run(options) {
     }
 
     /* ★ 证据随结果返回（数组是引用：finally 里的 push 在这里读得到） */
-    return { ...result, taskId: task.id, changeSetId, evidence: evidenceSink ?? [] }
+    /* ★ 不开测试门禁时**不加这个字段**：正式 Harbor 的返回值里不该出现测试诊断字段 */
+    return { ...result, taskId: task.id, changeSetId, ...(evidenceSink ? { evidence: evidenceSink } : {}) }
   } catch (error) {
     /* 中断/报错都算「没干完」—— 任务留着可恢复，事务不提交（还能整批撤） */
     const aborted = error instanceof Error && error.name === 'AbortError'

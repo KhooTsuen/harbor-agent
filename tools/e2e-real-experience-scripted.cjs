@@ -1,175 +1,149 @@
-/* 完整 bootstrap 集成测试：走正式 harness + 正式 bootstrap 子进程 + 正式 loop.run 和收尾。
- * 上游是**脚本化的本地假上游**（回环、确定性）→ 结论只能标 SCRIPT_ONLY_PASS。
+/**
+ * 完整 bootstrap 集成测试：走**正式 harness + 正式 bootstrap 子进程 + 正式 loop.run 与收尾**
  *
- * 它验的是「真实生命周期里的证据链」：证据在清账前采集、随结果返回、A/B 按目标归属、
- * repair 与 verifier 是两次调用、收尾后账本清零、隔离目录被清理。
+ * ── 它验什么 ──────────────────────────────────────────────────
+ * 真实生命周期里的证据链：证据在清账前采集 → 随结果返回 → A/B 按目标归属 →
+ * repair 与 verifier 是两次调用 → 收尾后账本清零 → 隔离目录被清理。
  *
- *   node tools/e2e-real-experience-scripted.mjs
+ * 判定**必须交给正式判据**（`real-experience-scenarios.judgeC1/judgeC2`），
+ * 不在这里另写一套更宽松的检查然后宣布通过。
  *
- * ★ 不联网、不需要凭证、不碰真实数据（数据根在 data/harbor-test/runs 下，跑完删除）。
- * ★ 自检报失败时退出码会非零，这里**永远退 0**，结果看输出。
+ * ── 两种模式 ──────────────────────────────────────────────────
+ *   node tools/e2e-real-experience-scripted.cjs                      # 正常：断言全过 → 退出 0
+ *   node tools/e2e-real-experience-scripted.cjs --scenario C2        # 同工具回归
+ *   node tools/e2e-real-experience-scripted.cjs --negative-control   # 负向控制：**必须退出 1**
+ *
+ * 负向控制故意破坏一份证据（篡改子进程返回的 JSON），用来证明"判据真的会红"。
+ * 它**只在测试脚本里**，不碰生产模块、不加后门。
+ *
+ * ── 退出码（有拦截能力，别再"永远退 0"）────────────────────────
+ *   0  断言全过且清理干净
+ *   1  任一断言失败 / 脚本崩了 / 子进程异常 / 结果解析不了
+ *   4  清理失败（会打印残留路径）
+ *
+ * ★ 不联网（上游是本地脚本化服务）、不需要凭证、不碰真实数据。
+ * ⚠️ 结论等级是 SCRIPT_ONLY_PASS —— **不是**真实模型验收。
  */
-const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
-const os = require('node:os')
 
 const ROOT = path.resolve(__dirname, '..')
 const harness = require(path.join(ROOT, 'tools', 'real-experience-harness.cjs'))
+const judge = require(path.join(ROOT, 'tools', 'real-experience-scenarios.cjs'))
+const { makeUpstream } = require(path.join(ROOT, 'tools', 'real-experience-scripted-upstream.cjs'))
 
-const results = []
-const rec = (name, pass, detail) => {
-  results.push({ name, pass: pass === true })
-  console.log(`  ${pass === true ? '✓' : '✗'} ${name}${detail ? ` —— ${detail}` : ''}`)
-}
+const ARGS = process.argv.slice(2)
+const NEGATIVE = ARGS.includes('--negative-control')
+const SCENARIO = ARGS.includes('--scenario')
+  ? String(ARGS[ARGS.indexOf('--scenario') + 1] ?? 'C1').toUpperCase()
+  : 'C1'
+const LAYER = SCENARIO === 'C2' ? 'C2' : 'C1'
 
-/* ── 脚本化上游：按轮次返回 tool_calls（回环、不联网、确定性） ──
- * 剧本（对应场景 C）：
- *   1) read_file missing-a.txt → 文件不存在，真失败
- *   2) write_file missing-a.txt → 真实修复动作（同目标）
- *   3) read_file missing-a.txt → 验收成功（另一 toolCallId）
- *   4) read_file missing-b.txt → 第二条失败
- *   5) 纯文本收尾
+/**
+ * 负向控制：把一份**正确**的证据改坏。
+ *
+ * 只改一处、并且必须是判据明确能抓的那一处 —— 否则"负向红了"可能只是脚本自己崩了，
+ * 证明不了判据有效。这里选「清空 delivery」，它会让
+ * 「A 实际收到了属于 A 的经验」与「至少一条轨迹被认出修复动作」同时失去依据。
+ *
+ * @param {object} evidence 子进程返回的结构化证据
+ * @returns {object} 改坏后的副本
  */
-const SS = (obj) => `data: ${JSON.stringify(obj)}\n\n`
-function chunk(delta, finish) {
-  const body = { id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish ?? null }] }
-  return SS(body)
-}
-function toolRound(id, name, args) {
-  return [
-    chunk({ role: 'assistant', content: '' }),
-    chunk({ tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }),
-    chunk({}, 'tool_calls'),
-    'data: [DONE]\n\n',
-  ].join('')
-}
-
-function makeUpstream() {
-  let round = 0
-  const server = http.createServer((req, res) => {
-    let body = ''
-    req.on('data', (b) => {
-      body += String(b)
-    })
-    req.on('end', () => {
-      round += 1
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
-      const toolish = req.url.includes('chat/completions')
-      if (!toolish) {
-        res.end('data: [DONE]\n\n')
-        return
-      }
-      if (round === 1) {
-        res.write(toolRound('call_r1', 'read_file', { path: 'missing-a.txt' }))
-        res.end()
-        return
-      }
-      if (round === 2) {
-        res.write(toolRound('call_r2', 'write_file', { path: 'missing-a.txt', content: 'created\n' }))
-        res.end()
-        return
-      }
-      if (round === 3) {
-        res.write(toolRound('call_r3', 'read_file', { path: 'missing-a.txt' }))
-        res.end()
-        return
-      }
-      if (round === 4) {
-        res.write(toolRound('call_r4', 'run_shell', { command: 'type no-such-b.txt' }))
-        res.end()
-        return
-      }
-      res.write([chunk({ role: 'assistant', content: '这一轮到此为止。' }), chunk({}, 'stop'), 'data: [DONE]\n\n'].join(''))
-      res.end()
-    })
-  })
-  return new Promise((done) => {
-    server.listen(0, '127.0.0.1', () => done({ server, port: server.address().port }))
-  })
+function corrupt(evidence) {
+  const broken = { ...evidence }
+  /* ① 清空实际交付记录：模型"什么都没收到"，正对照必然失败 */
+  broken.delivery = []
+  broken.deliveredToA = []
+  broken.deliveredToB = []
+  broken.deliveredPreRequest = []
+  /* ② 把 A 的经验伪造成"B 名下、且来源是 pre_request"—— 这正是串账的形状 */
+  broken.postFailureBindings = [{ failureId: broken.failureIdB || 'f-b', experienceId: broken.experienceIdA || 'exp-a' }]
+  /* ③ 让 fix 与 verify 撞成同一个调用（一次调用不能既改又验） */
+  broken.failures = (Array.isArray(broken.failures) ? broken.failures : []).map((one) => ({
+    ...one,
+    fixToolCallId: String(one.verifyToolCallId ?? 'same'),
+  }))
+  /* ④ B 之后 A 的验证数多了一次（B 给 A 记了账） */
+  broken.verificationsOfAAfterB = Number(broken.verificationsOfABeforeB ?? 0) + 1
+  return broken
 }
 
 async function main() {
-  console.log('\n──── 完整 bootstrap 集成测试（脚本化上游，不联网）────')
-  const { server, port } = await makeUpstream()
+  console.log(`\n──── 完整 bootstrap 集成测试（脚本化上游，不联网）· ${LAYER}${NEGATIVE ? ' · 负向控制' : ''} ────`)
+  const up = await makeUpstream({ scenario: LAYER })
   const created = []
   let cleaned = []
+  let report = null
+  let fatal = ''
+
   try {
     const cfg = {
       key: 'scripted-not-a-real-key',
-      baseUrl: `http://127.0.0.1:${port}/v1`,
+      baseUrl: `http://127.0.0.1:${up.port}/v1`,
       model: 'scripted-model',
       provider: 'ScriptedUpstream',
       timeoutMs: 120000,
     }
-    const dir = harness.makeRunDir('IT')
+    const dir = harness.makeRunDir(`IT-${LAYER}`)
     created.push(dir)
     const { credentialRef } = harness.seedConfig(dir, cfg)
     const { code, result, stderr } = await harness.runBootstrap(
       dir,
-      { scenario: 'C', credentialRef, model: cfg.model, provider: cfg.provider },
+      { scenario: LAYER, credentialRef, model: cfg.model, provider: cfg.provider },
       cfg,
     )
 
-    rec('子进程真的跑起来了（有结果）', Boolean(result), `exit=${code} ${stderr || ''}`)
-    if (result) {
-      rec('★ 场景自报已执行', result.ran === true, JSON.stringify({ ran: result.ran, blocked: result.blocked }))
-      /* ① 证据是在清账前采的（快照非空），不是结束后新建的空账本 */
-      rec('★★★ 证据在清账前采到（快照数 > 0）', Number(result.evidenceTaken ?? 0) > 0, `evidenceTaken=${result.evidenceTaken}`)
-      rec('★★★ 快照里有失败轨迹（不是空账本）', (result.failures ?? []).length >= 2, `${(result.failures ?? []).length} 条`)
-      rec('★ 快照带结束原因', String(result.endReason ?? '') !== '', String(result.endReason ?? ''))
-      /* ② delivery 含正确 failureId / 目标 / toolCallId / experienceId */
-      const del = Array.isArray(result.delivery) ? result.delivery : []
-      rec('★★★ delivery 非空（模型实际收到了经验）', del.length > 0, `${del.length} 条`)
-      rec(
-        '★★ delivery 带 failureId + 目标 + toolCallId',
-        del.every((one) => String(one.failureId ?? '') !== '' && String(one.target ?? '') !== '' && String(one.toolCallId ?? '') !== ''),
-        JSON.stringify(del.map((one) => ({ f: one.failureId, t: one.target, c: one.toolCallId, e: one.experienceId }))).slice(0, 260),
-      )
-      rec('★ delivery 的 source 只有两种枚举', del.every((one) => ['pre_request', 'post_failure'].includes(String(one.source))), JSON.stringify([...new Set(del.map((one) => one.source))]))
-      rec('★ delivery 每条都有 experienceId', del.every((one) => String(one.experienceId ?? '') !== ''))
-      /* ③ A/B 按目标匹配，不靠 Map 顺序 */
-      const fA = String(result.failureIdA ?? '')
-      const fB = String(result.failureIdB ?? '')
-      rec('★★ A/B 各自拿到非空且不同的 failureId', fA !== '' && fB !== '' && fA !== fB, `${fA} / ${fB}`)
-      rec('★★★ A 的 failureId 对应 missing-a.txt', String(result.failures.find((o) => o.failureId === fA)?.target ?? '').toLowerCase().includes('missing-a'))
-      rec('★★★ B 的 failureId 对应 run_shell（命令失败）', String(result.failures.find((o) => o.failureId === fB)?.tool ?? '') === 'run_shell')
-      rec('★★ A/B 的 toolCallId 非空且不同', String(result.toolCallIdA ?? '') !== '' && String(result.toolCallIdB ?? '') !== '' && result.toolCallIdA !== result.toolCallIdB)
-      /* ④ 归属正确：A 的经验只给 A，B 没有 */
-      rec('★★★ A 的交付里有属于 A 的经验', (result.deliveredToA ?? []).length > 0, JSON.stringify(result.deliveredToA ?? []))
-      rec('★★★ B 的交付里没有 A 的经验', !(result.deliveredToB ?? []).includes(result.experienceIdA), JSON.stringify(result.deliveredToB ?? []))
-      rec('★★ 没有无归属绑定', Number(result.unboundPostFailure ?? -1) === 0, String(result.unboundPostFailure))
-      /* ⑤ 修复动作与验收是两次不同调用 */
-      const repaired = (result.failures ?? []).filter((one) => String(one.fixToolCallId ?? '') !== '')
-      rec(
-        '★★★ repair 与 verifier 是不同的调用',
-        repaired.length > 0 && repaired.every((one) => String(one.fixToolCallId) !== String(one.verifyToolCallId)),
-        JSON.stringify(repaired.map((one) => ({ fix: one.fixToolCallId, verify: one.verifyToolCallId }))),
-      )
-      /* ⑥ 清账后无残留 */
-      rec('★★★ 清账后活跃账本为 0', Number(result.activeTurnsAfter ?? -1) === 0, String(result.activeTurnsAfter))
-      rec('★★★ 清账后 pending 失败为 0', Number(result.pendingAfter ?? -1) === 0, String(result.pendingAfter))
-      /* ⑦ 证据里不含正文 / 密钥形态 */
-      const json = JSON.stringify(result)
-      rec('★★ 证据里不含疑似密钥形态', !/sk-[A-Za-z0-9]{8,}/.test(json))
-      rec('★ 证据里没有整段模型正文', !json.includes('这一轮到此为止'))
+    if (!result) {
+      fatal = `子进程没返回结果（exit=${code}）${stderr ? `：${String(stderr).slice(0, 200)}` : ''}`
+    } else {
+      /* ★ 负向控制：只改证据，不改生产逻辑 */
+      const evidence = NEGATIVE ? corrupt(result) : result
+      const raw = LAYER === 'C2' ? judge.judgeC2(evidence) : judge.judgeC1(evidence)
+      /*
+       * ★ **等级压到脚本级**：判据的 ceiling 是按「真实模型跑」设的（C1/C2 都是 REAL），
+       *   但这里模型是脚本化上游 —— 判据全过也不能叫 REAL_MODEL_PASS。
+       *   FAIL / BLOCKED 原样保留（它们已经说明了问题），只把 REAL 压成 SCRIPT。
+       */
+      report = raw.level === judge.LEVEL.REAL ? { ...raw, level: judge.LEVEL.SCRIPT, downgraded: true } : raw
     }
+  } catch (error) {
+    fatal = error instanceof Error ? error.message : String(error)
   } finally {
-    /* 清理（三路都走这里） */
+    /* 三路都走这里：成功 / 判据失败 / 抛异常 */
     cleaned = harness.cleanup(created)
   }
-  await new Promise((done) => server.close(done))
+  await new Promise((done) => up.server.close(done))
 
-  rec('★★★ 隔离目录被清理（无残留）', cleaned.length === 0, JSON.stringify(cleaned))
-  rec('★ 清理后目录确实不存在', created.every((one) => !fs.existsSync(one)))
+  /* ── 打印（含清理结果）── */
+  if (report) {
+    console.log(`  【${report.id}】${report.title}`)
+    for (const one of report.checks) console.log(`  ${one.pass ? '✓' : '✗'} ${one.name}${one.detail ? ` —— ${one.detail}` : ''}`)
+    console.log(`  判据结论 = ${report.level}${report.downgraded ? '（判据本身全过，但用脚本化上游 → 压到脚本级）' : ''}`)
+  }
+  if (fatal) console.log(`  ✗ 跑不起来：${fatal}`)
+  console.log(`  上游轮次 = ${up.rounds()}`)
+  console.log(`  隔离目录清理 = ${cleaned.length === 0 ? '干净' : JSON.stringify(cleaned)}`)
 
-  const failed = results.filter((one) => !one.pass).length
-  console.log(`\n通过 ${results.length - failed} 项，失败 ${failed} 项`)
+  /* ── 退出码（这才是拦截能力所在）── */
+  if (cleaned.length > 0) {
+    console.log('\n结论 = 清理失败（退出 4）')
+    console.log('等级 = SCRIPT_ONLY_PASS（脚本化上游，不是真实模型）')
+    process.exit(4)
+  }
+  if (fatal) {
+    console.log('\n结论 = 崩溃 / 子进程无结果（退出 1）')
+    console.log('等级 = SCRIPT_ONLY_PASS（脚本化上游，不是真实模型）')
+    process.exit(1)
+  }
+
+  const passed = report.level !== judge.LEVEL.FAIL
+  console.log(`\n结论 = ${passed ? '判据全过' : '判据有失败'}（退出 ${passed ? 0 : 1}）`)
   console.log('等级 = SCRIPT_ONLY_PASS（脚本化上游，不是真实模型）')
-  process.exit(0)
+  process.exit(passed ? 0 : 1)
 }
 
 main().catch((error) => {
+  /* 顶层异常也必须退非零：旧版这里固定 exit(0)，红着也报成功 */
   console.error('集成测试崩了：', error instanceof Error ? error.message : error)
-  process.exit(0)
+  process.exit(1)
 })

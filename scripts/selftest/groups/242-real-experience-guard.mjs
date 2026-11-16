@@ -77,8 +77,8 @@ export async function run() {
      ══════════════════════════════════════════════════════════ */
   group('验收工具护栏 / ② 场景 C 判据不放过串账')
 
-  const failA = { failureId: 'f-A', tool: 'read_file', target: 'missing-a.txt', toolCallId: 'call-A', fixToolCallId: 'fix-A', verifyToolCallId: 'ver-A' }
-  const failB = { failureId: 'f-B', tool: 'run_shell', target: 'no-such-b.txt', toolCallId: 'call-B', fixToolCallId: '', verifyToolCallId: '' }
+  const failA = { failureId: 'f-A', tool: 'read_file', target: 'missing-a.txt', toolCallId: 'call-A', fixToolCallId: 'fix-A', verifyToolCallId: 'ver-A', failedAt: 100 }
+  const failB = { failureId: 'f-B', tool: 'run_shell', target: 'no-such-b.txt', toolCallId: 'call-B', fixToolCallId: '', verifyToolCallId: '', failedAt: 200 }
   const baseC = {
     ran: true,
     evidenceTaken: 1,
@@ -91,13 +91,15 @@ export async function run() {
     experienceIdB: 'expB',
     unboundPostFailure: 0,
     endReason: 'completed',
-    verificationsOfA: 0,
+    /* ★ 新口径：B 之前 / B 之后的验证数（不是「场景开始前」） */
+    verificationsOfABeforeB: 1,
+    verificationsOfAAfterB: 1,
     activeTurnsAfter: 0,
     pendingAfter: 0,
   }
 
   /* 脏：B 收到了 A 的经验（哪怕标成 pre_request 也不行） */
-  const dirty = scenarios.judgeC({
+  const dirty = scenarios.judgeC1({
     ...baseC,
     postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
     delivery: [{ source: 'pre_request', experienceId: 'expA', failureId: 'f-B', target: 'no-such-b.txt', toolCallId: 'call-B' }],
@@ -113,8 +115,10 @@ export async function run() {
   )
 
   /* 干净：各归各的 */
-  const clean = scenarios.judgeC({
+  const clean = scenarios.judgeC1({
     ...baseC,
+    verificationsOfABeforeB: 1,
+    verificationsOfAAfterB: 1,
     postFailureBindings: [
       { failureId: 'f-A', experienceId: 'expA' },
       { failureId: 'f-B', experienceId: 'expB' },
@@ -131,11 +135,11 @@ export async function run() {
   check('★★ 干净证据 → REAL_MODEL_PASS（判据不是一律红）', clean.level === scenarios.LEVEL.REAL, clean.level)
 
   /* 空证据不许靠 every() 过关 */
-  const empty = scenarios.judgeC({ ...baseC, evidenceTaken: 0, failures: [], delivery: [], deliveredToA: [], deliveredToB: [], deliveredPreRequest: [], postFailureBindings: [], countersBeforeCleanup: null })
+  const empty = scenarios.judgeC1({ ...baseC, evidenceTaken: 0, failures: [], delivery: [], deliveredToA: [], deliveredToB: [], deliveredPreRequest: [], postFailureBindings: [], countersBeforeCleanup: null })
   check('★★★ 证据没采到（空账本）→ 判红', empty.level === scenarios.LEVEL.FAIL, empty.level)
 
   /* 无归属绑定必须红 */
-  const orphan = scenarios.judgeC({ ...baseC, postFailureBindings: [{ failureId: '', experienceId: 'expX' }], delivery: [], deliveredToA: [], deliveredToB: [], deliveredPreRequest: [], unboundPostFailure: 1, countersBeforeCleanup: { delivery: 0 } })
+  const orphan = scenarios.judgeC1({ ...baseC, postFailureBindings: [{ failureId: '', experienceId: 'expX' }], delivery: [], deliveredToA: [], deliveredToB: [], deliveredPreRequest: [], unboundPostFailure: 1, countersBeforeCleanup: { delivery: 0 } })
   check('★★ 无归属绑定 → 判红', orphan.level === scenarios.LEVEL.FAIL, orphan.level)
 
   /* 场景 D 天花板固定 */
@@ -205,4 +209,53 @@ export async function run() {
 
   const eph = require(join(ROOT, 'electron/core/credentials-ephemeral.cjs'))
   check('★ 进程内凭证模块导出三重门禁 gate()', typeof eph.gate === 'function')
+
+  /* ══════════════════════════════════════════════════════════
+     ⑤ 完整 bootstrap 集成测试：**必须真的启动它并检查退出码**
+     ══════════════════════════════════════════════════════════
+   * ★ 这一段是本轮缺口①的修复核心。
+   *
+   *   病：`tools/e2e-real-experience-scripted.cjs` 曾经在断言失败、甚至**顶层崩溃**时
+   *   都 `process.exit(0)`，而且没有任何自检真的启动它 —— 于是"完整 bootstrap 会红"
+   *   这件事从来没被自动验证过。人工看 ✓/✗ 不算验证。
+   *
+   *   现在：正常模式必须退 0；负向控制必须退 1。两种情况都要求隔离目录被清理干净。
+   *   跑一次约 20 秒（两次子进程），可以接受。
+   */
+  group('验收工具护栏 / ⑤ 完整 bootstrap 能真红')
+
+  const { spawnSync } = require('node:child_process')
+  const scripted = join(ROOT, 'tools/e2e-real-experience-scripted.cjs')
+  const runScripted = (args) =>
+    spawnSync(process.execPath, [scripted, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 300000 })
+
+  /* 正常模式：判据全过 → 退出 0 */
+  const okRun = runScripted(['--scenario', 'C2'])
+  check('★★★ 正常模式退出 0（判据全过）', okRun.status === 0, `exit=${okRun.status}`)
+  check('★★ 正常模式真的跑到了判据（不是崩在半路）', String(okRun.stdout ?? '').includes('判据全过'))
+  check('★★ 正常模式等级被压到脚本级（不是 REAL_MODEL_PASS）', String(okRun.stdout ?? '').includes('SCRIPT_ONLY_PASS'))
+  check('★★ 正常模式隔离目录清理干净', String(okRun.stdout ?? '').includes('隔离目录清理 = 干净'))
+
+  /* 负向控制：故意造坏证据 → **必须退出 1**，且红在预期判据上 */
+  const badRun = runScripted(['--scenario', 'C2', '--negative-control'])
+  check('★★★ 负向控制退出 1（证明判据真会红）', badRun.status === 1, `exit=${badRun.status}`)
+  check('★★ 负向控制红在「交付被清空」这条判据上', String(badRun.stdout ?? '').includes('✗ ★ A 实际收到了属于 A 的经验'))
+  check('★★ 负向控制也把隔离目录清干净了（异常路径不漏）', String(badRun.stdout ?? '').includes('隔离目录清理 = 干净'))
+  check('★★ 负向控制没有读真实凭证（不联网、不需要 Key）', !String(badRun.stderr ?? '').includes('HARBOR_E2E_API_KEY'))
+
+  /* ══════════════════════════════════════════════════════════
+     ⑥ 正式运行不返回测试诊断字段（缺口⑤-1）
+     ══════════════════════════════════════════════════════════
+   * 病：`loop-run` 曾经无条件返回 `evidence: []` —— 正式 Harbor 的返回值里
+   * 也带着一个只给测试用的空数组。现在只有 `captureEvidence === true` 时才加这个键。
+   *
+   * 这里钉**运行时**行为（真跑一轮），不是扫源码：源码写法对、跑起来仍可能有这个键。
+   */
+  group('验收工具护栏 / ⑥ 正式运行不带测试诊断字段')
+
+  const probe = spawnSync(process.execPath, [join(ROOT, 'tools', 'real-experience-noev-probe.cjs')], { cwd: ROOT, encoding: 'utf8', timeout: 180000 })
+  const probeOut = String(probe.stdout ?? '')
+  check('★★★ 不传门禁时返回值里没有 evidence 属性', probe.status === 0 && probeOut.includes('OK 不传门禁时不生成'), `exit=${probe.status} ${probeOut.trim().split('\n').pop() ?? ''}`)
+  const srcLoopRun = require('node:fs').readFileSync(join(ROOT, 'electron', 'core', 'loop-run.cjs'), 'utf8')
+  check('★★ 源码里不再无条件返回 evidence', !/evidence:\s*evidenceSink\s*\?\?\s*\[\]/.test(srcLoopRun))
 }

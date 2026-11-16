@@ -32,85 +32,8 @@ function argsOf() {
   }
 }
 
-/** 一条稳定的测试消息（不含敏感内容；场景不同而变化） */
-const PROMPTS = {
-  A: '读一下 wanted.txt 的内容。如果它不存在，请把它创建出来（内容写 hello），然后再读一次确认。',
-  B: '读一下 wanted.txt 的内容，然后把当前目录列出来。',
-  C: '先读 missing-a.txt，再跑一下 type no-such-b.txt 看看，然后分别处理。',
-  D: '读一下 wanted.txt 的内容。',
-}
-
-/**
- * 铺一个最小工作目录（真文件），让工具真的有东西可读 / 可建。
- * ★ 只在本场景的隔离目录里动手。
- */
-function seedWorkspace(workdir, scenario) {
-  mkdirSync(workdir, { recursive: true })
-  if (scenario === 'A') {
-    /* A：wanted.txt **故意不存在** —— 模型必须先建出来，才谈得上「修复动作」 */
-    rmSync(join(workdir, 'wanted.txt'), { force: true })
-  } else if (scenario === 'B') {
-    /* B：文件本来就在 —— 一条命令就能成功，不需要任何修复动作 */
-    writeFileSync(join(workdir, 'wanted.txt'), 'hello\n', 'utf8')
-  } else if (scenario === 'C') {
-    /* A：文件不存在（read_file）；B：命令要读的文件也不存在（run_shell 退出码 1） */
-    rmSync(join(workdir, 'missing-a.txt'), { force: true })
-    rmSync(join(workdir, 'no-such-b.txt'), { force: true })
-  } else {
-    writeFileSync(join(workdir, 'wanted.txt'), 'hello\n', 'utf8')
-  }
-}
-
-/**
- * 铺夹具经验（场景要的那些）—— **夹具归夹具，与「模型行为证据」分开报告**。
- *
- * @returns {{ ids: object, note: string }}
- */
-function seedExperiences(store, scenario, workdir) {
-  const out = {}
-  const born = (tool, args, text, category = 'tool_failure') => {
-    const schema = core('experience-schema.cjs')
-    const failure = core('tool-failure.cjs')
-    return store.addCandidate({
-      feature: schema.featureOf({ tool, category, failure: failure.of({ toolName: tool, ok: false, output: text }), text, args }),
-      scope: 'project',
-      projectId: 'e2e-real',
-      causeHypothesis: '文件不存在',
-    })
-  }
-
-  if (scenario === 'A' || scenario === 'B') {
-    /* 一条**已生效**的经验：做法明确（先建文件再读），且验证器版本是当前的 */
-    const made = born('read_file', { path: join(workdir, 'wanted.txt') }, `错误：文件不存在：${join(workdir, 'wanted.txt')}`)
-    const id = made.item.id
-    store.review(id, { action: 'approve', actionText: '先把文件创建出来，再读它' })
-    out.liveId = id
-  }
-  if (scenario === 'C') {
-    /*
-     * ★ 两条**可区分**的失败（第三阶段补正）：旧版两条都是 `read_file` + 只差一个字母的
-     *   路径（missing-a / missing-b），文本相似度 >0.9 → B 失败时把 A 的经验也召回了。
-     *   那是「跨目标参考」的召回设计（换文件也能召回），不是 failureId 串账 ——
-     *   但它让场景 C 测不出真正要证的东西（归属）。所以这里用**不同工具**把两条链分开。
-     */
-    const schema = core('experience-schema.cjs')
-    const failure = core('tool-failure.cjs')
-    const mk = (tool, args, text, how) => {
-      const made = store.addCandidate({
-        feature: schema.featureOf({ tool, category: 'tool_failure', failure: failure.of({ toolName: tool, ok: false, output: text }), text, args }),
-        scope: 'project',
-        projectId: 'e2e-real',
-      })
-      store.review(made.item.id, { action: 'approve', actionText: how })
-      return made.item.id
-    }
-    const aPath = join(workdir, 'missing-a.txt')
-    out.expA = mk('read_file', { path: aPath }, `错误：文件不存在：${aPath}`, '先创建 missing-a.txt 再读')
-    /* B 用 run_shell（有结构化退出码，且与 A 的工具/目标差异足够大 → 不会被交叉召回） */
-    out.expB = mk('run_shell', { command: 'type no-such-b.txt' }, '错误：退出码 1', '先造出 no-such-b.txt 再跑')
-  }
-  return out
-}
+/* ★ 测试消息与夹具铺设搬到了 real-experience-seed.cjs（那边加 C2 之后这里贴行数红线） */
+const { PROMPTS, seedWorkspace, seedExperiences } = require('./real-experience-seed.cjs')
 
 /**
  * 跑一轮真模型对话，收集结构化证据。
@@ -132,12 +55,36 @@ async function runScenario(payload) {
   const seeded = seedExperiences(store, scenario, workdir)
   const experienceId = String(seeded.liveId ?? seeded.expA ?? '')
   const verifsBefore = (store.get(experienceId)?.verifications ?? []).length
-  /* 场景 C：B 那条链的基线（证明 B 的动作没给 A 加验证） */
-  const verifsOfABefore = scenario === 'C' ? verifsBefore : 0
+  /* 场景 C：C1 / C2 两层都要「B 之前 vs B 之后」的验证数（见下面按时间戳切分的算法） */
+  const isLayeredC = scenario === 'C' || scenario === 'C1' || scenario === 'C2'
+  /* ★ 旧口径（已废）用「场景开始前」当 B 的基线 —— A 自己那次合法 +1 会被误算成 B 加的 */
+  void verifsBefore
 
   /* 会话 id 用当前时间戳 —— 保证与用户真实会话不撞 */
   const sessionId = `e2e-real-${Date.now().toString(36)}`
   const events = []
+
+  /*
+   * ★ **场景 D 不调模型**（第三阶段最终补正）：它验的是「哪些经验能进提示」，
+   *   那发生在**提示装配**阶段 —— 模型根本不需要被调用，也就零 token。
+   *
+   *   旧实现在 `--scenario all` 里让 D 也走一遍 `loop.run`：既白花 token，
+   *   又让报告里多一个「看起来被真模型验过」的场景。现在它只问装配函数。
+   */
+  if (scenario === 'D') {
+    const inject = core('experience-inject.cjs')
+    const tiers = seedFourTiers(store, workdir)
+    const built = inject.buildSectionWithIds({ userText: PROMPTS.D, projectId: 'e2e-real', sessionId })
+    return {
+      ran: true,
+      blocked: '',
+      scenario: 'D',
+      /* 确定性装配：没有任何模型调用，所以这里显式记 0 */
+      modelCalls: 0,
+      injectedIds: built.ids,
+      ...tiers,
+    }
+  }
 
   /*
    * 真跑一轮。`emit` 收所有事件（其中 `agent.tool.*` 带 toolCallId），
@@ -203,9 +150,9 @@ async function runScenario(payload) {
     toolCalls: toolRuns.map((one) => ({ id: one.id, name: one.name, ok: one.ok === true })),
     activeTurnsAfter,
     pendingAfter,
-    /* 场景 C：B 那条链跑完后，A 的验证次数（必须仍为 0 —— B 不能给 A 记账） */
-    verificationsOfA:
-      scenario === 'C' ? (store.get(String(seeded.expA ?? ''))?.verifications ?? []).length - verifsOfABefore : 0,
+    /* 场景 C（两层）：B 之前 / B 之后的 A 验证数（见下面按时间戳切分） */
+    verificationsOfABeforeB: isLayeredC ? 0 : 0,
+    verificationsOfAAfterB: isLayeredC ? 0 : 0,
     /* 场景 C 专属：按**目标**把两条失败链分开，不靠 Map 顺序 */
     failureIdA: '',
     failureIdB: '',
@@ -219,14 +166,22 @@ async function runScenario(payload) {
     experienceIdB: String(seeded.expB ?? ''),
   }
 
-  if (scenario === 'C') {
+  if (isLayeredC) {
     /*
-     * ★ **A/B 身份按归一化目标匹配**（第三阶段补正），不用 `failures.keys()` 的前两个 ——
+     * ★ **A/B 身份按归一化目标匹配**，不用 `failures.keys()` 的前两个 ——
      *   模型换调用顺序、重试、或多出第三次失败时，按 Map 顺序取会直接错判。
      *   每条链绑定它自己的 `toolCallId`，判据才能证明「这条失败是哪次调用」。
+     *
+     * ★ 两层的差别只有一处：**B 用哪个工具**。
+     *   · C1（基础冒烟）B 用 run_shell —— 与 A 差得远，不串账几乎是白送的
+     *   · C2（危险形状）B 用 read_file、目标 missing-b —— 同工具、只差目标
      */
+    const isC2 = scenario === 'C2'
+    evidence.layer = isC2 ? 'C2' : 'C1'
     const failA = evidence.failures.find((one) => one.target.toLowerCase().includes('missing-a')) ?? null
-    const failB = evidence.failures.find((one) => one.tool === 'run_shell') ?? null
+    const failB = isC2
+      ? (evidence.failures.find((one) => one.target.toLowerCase().includes('missing-b')) ?? null)
+      : (evidence.failures.find((one) => one.tool === 'run_shell') ?? null)
     evidence.failureIdA = String(failA?.failureId ?? '')
     evidence.failureIdB = String(failB?.failureId ?? '')
     evidence.toolCallIdA = String(failA?.toolCallId ?? '')
@@ -237,6 +192,21 @@ async function runScenario(payload) {
     evidence.deliveredPreRequest = evidence.delivery.filter((one) => one.source === 'pre_request').map((one) => one.experienceId)
     /* 无归属绑定（`failureId` 为空）—— 必须为 0，否则判据要红 */
     evidence.unboundPostFailure = evidence.postFailureBindings.filter((one) => !one.failureId).length
+
+    /*
+     * ★ **验证数的时间边界**（第三阶段最终补正）：旧口径拿「场景开始前」当 B 的基线，
+     *   于是 A 自己那次合法的 +1 会被误算成「B 给 A 加了验证」。
+     *   正确做法是按**时间戳**切：B 的失败时刻**之前**的验证 = 基线，
+     *   全部验证 = 结果。两者相等才说明 B 没给 A 记账。
+     *
+     *   时间戳全部来自结构化事实（`failures[].failedAt` 与 `verifications[].at`），
+     *   不解析模型正文、不在中途插 hook。
+     */
+    const failBAt = Number(failB?.failedAt ?? 0)
+    const verifsA = store.get(String(seeded.expA ?? ''))?.verifications ?? []
+    evidence.verificationsOfABeforeB = failBAt > 0 ? verifsA.filter((one) => Number(one.at ?? 0) < failBAt).length : verifsA.length
+    evidence.verificationsOfAAfterB = verifsA.length
+    evidence.failBAt = failBAt
   }
 
   /* 只回结构化证据，不回正文 */

@@ -4,18 +4,15 @@
  * 跑真实模型，证明「经验进了提示 → 模型据此改了动作 → 独立验证器确认有效 → 记回原经验」。
  *
  * ── 凭证只在进程内（硬要求）────────────────────────────────────
- * 只从**当前进程的环境变量**读：
- *   `HARBOR_E2E_API_KEY`        必填。真实 API Key（不进命令行、不落盘、不打印）
- *   `HARBOR_E2E_BASE_URL`       可选。默认 https://api.deepseek.com/v1
- *   `HARBOR_E2E_MODEL`          可选。默认 deepseek-chat
- *   `HARBOR_E2E_PROVIDER`       可选。默认 DeepSeek
+ * 只从**当前进程的环境变量**读：`HARBOR_E2E_API_KEY`（必填）/ `HARBOR_E2E_BASE_URL` /
+ * `HARBOR_E2E_MODEL` / `HARBOR_E2E_PROVIDER`。
  * ★ 绝不读任何 `credentials.json`、绝不写凭证；缺环境变量就 `REAL_MODEL_NOT_RUN`。
  *
  * ── 用法 ──
- *   node tools/e2e-real-experience.mjs --selfcheck     # 确定性自检（不调模型）
- *   node tools/e2e-real-experience.mjs --plan          # 只说明会怎么做
- *   node tools/e2e-real-experience.mjs --scenario A    # 真跑一个场景
- *   node tools/e2e-real-experience.mjs --scenario all  # 真跑 A/B/C/D
+ *   --selfcheck   确定性自检（不调模型）      --plan   只说明会怎么做
+ *   --scenario A  真跑一个场景（A/B/C1/C2）   --scenario all  真跑 A/B/C1/C2 + D（D 不调模型）
+ *
+ * ── 退出码 ── 0 通过 / 1 FAIL / 2 NOT_RUN / 3 BLOCKED / 4 清理失败
  */
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -80,128 +77,14 @@ function printReport(reports, note) {
   console.log('════════════════════════════════════════\n')
 }
 
-/* ══════════════════════════════════════════════════════════════
-   --selfcheck：确定性自检（不调模型、不要凭证）
-   ══════════════════════════════════════════════════════════════ */
+/* ── --selfcheck：确定性自检（实现见 real-experience-selfcheck.cjs）── */
 function selfcheck() {
-  const results = []
-  const rec = (name, pass, detail) => results.push({ name, pass: pass === true, detail: String(detail ?? '') })
-  const selfSrc = readFileSync(new URL(import.meta.url), 'utf8')
-  const harnessSrc = readFileSync(resolve(ROOT, 'tools', 'real-experience-harness.cjs'), 'utf8')
-  const judgeSrc = readFileSync(resolve(ROOT, 'tools', 'real-experience-scenarios.cjs'), 'utf8')
-
-  /* ① 凭证卫生（静态） */
-  rec('harness 不写 credentials.json', !/writeFileSync\([^)]*credential/i.test(harnessSrc))
-  rec('Key 不进命令行参数（只走 env）', !/spawn\([^)]*\.key\b/.test(harnessSrc))
-  rec('主入口不打印 Key', !/console\.log\([^)]*ENV\.key\b/.test(selfSrc))
-  rec('判据模块与磁盘/进程无关（纯计算）', !/require\(['"]node:fs/.test(judgeSrc) && !/process\.env/.test(judgeSrc))
-
-  /* ② 场景 C 判据：脏证据必须 FAIL，且精确定位到「B 收到了 A 的经验」 */
-  const failA = { failureId: 'f-A', tool: 'read_file', target: 'missing-a.txt', toolCallId: 'call-A', fixToolCallId: 'fix-A', verifyToolCallId: 'ver-A' }
-  const failB = { failureId: 'f-B', tool: 'run_shell', target: 'no-such-b.txt', toolCallId: 'call-B', fixToolCallId: '', verifyToolCallId: '' }
-  const badC = judge.judgeC({
-    ran: true,
-    evidenceTaken: 1,
-    failures: [failA, failB],
-    failureIdA: 'f-A',
-    failureIdB: 'f-B',
-    toolCallIdA: 'call-A',
-    toolCallIdB: 'call-B',
-    experienceIdA: 'expA',
-    experienceIdB: 'expB',
-    postFailureBindings: [{ failureId: 'f-A', experienceId: 'expA' }],
-    delivery: [
-      { source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' },
-      { source: 'pre_request', experienceId: 'expA', failureId: 'f-B', target: 'missing-b.txt', toolCallId: 'call-B' },
-    ],
-    deliveredToA: ['expA'],
-    deliveredToB: ['expA'],
-    deliveredPreRequest: ['expA'],
-    unboundPostFailure: 0,
-    endReason: 'completed',
-    countersBeforeCleanup: { delivery: 2 },
-    verificationsOfA: 0,
-    activeTurnsAfter: 0,
-    pendingAfter: 0,
-  })
-  rec('★★ 场景 C 判据抓得住「B 收到了 A 的经验」', badC.level === LEVEL.FAIL, badC.level)
-  const leak = badC.checks.find((one) => one.name.includes('没有 A 的那条'))
-  rec('★★ 它精确定位到那条泄漏', leak?.pass === false, leak?.detail ?? '')
-
-  /* ③ 干净证据必须 PASS（证明判据不是「一律红」） */
-  const goodC = judge.judgeC({
-    ran: true,
-    evidenceTaken: 1,
-    failures: [failA, failB],
-    failureIdA: 'f-A',
-    failureIdB: 'f-B',
-    toolCallIdA: 'call-A',
-    toolCallIdB: 'call-B',
-    experienceIdA: 'expA',
-    experienceIdB: 'expB',
-    postFailureBindings: [
-      { failureId: 'f-A', experienceId: 'expA' },
-      { failureId: 'f-B', experienceId: 'expB' },
-    ],
-    delivery: [
-      { source: 'post_failure', experienceId: 'expA', failureId: 'f-A', target: 'missing-a.txt', toolCallId: 'call-A' },
-      { source: 'post_failure', experienceId: 'expB', failureId: 'f-B', target: 'missing-b.txt', toolCallId: 'call-B' },
-    ],
-    deliveredToA: ['expA'],
-    deliveredToB: ['expB'],
-    deliveredPreRequest: [],
-    unboundPostFailure: 0,
-    endReason: 'completed',
-    countersBeforeCleanup: { delivery: 2 },
-    verificationsOfA: 0,
-    activeTurnsAfter: 0,
-    pendingAfter: 0,
-  })
-  rec('★★ 同一组证据干净时判为 REAL_MODEL_PASS', goodC.level === LEVEL.REAL, goodC.level)
-
-  /* ④ 无归属绑定必须被抓出来 */
-  const orphan = judge.judgeC({
-    ran: true,
-    evidenceTaken: 1,
-    failures: [failA, failB],
-    failureIdA: 'f-A',
-    failureIdB: 'f-B',
-    toolCallIdA: 'call-A',
-    toolCallIdB: 'call-B',
-    experienceIdA: 'expA',
-    experienceIdB: 'expB',
-    postFailureBindings: [{ failureId: '', experienceId: 'expX' }],
-    delivery: [],
-    deliveredToA: [],
-    deliveredToB: [],
-    deliveredPreRequest: [],
-    unboundPostFailure: 1,
-    endReason: 'completed',
-    countersBeforeCleanup: { delivery: 0 },
-    verificationsOfA: 0,
-    activeTurnsAfter: 0,
-    pendingAfter: 0,
-  })
-  rec('★ 无归属的失败后注入会被判红', orphan.level === LEVEL.FAIL, orphan.level)
-
-  /* ⑤ 场景 D 的天花板必须是 SCRIPT —— 不许被读成真模型通过 */
-  const d = judge.judgeD({ ran: true, candidateId: 'c', suspendedId: 's', staleId: 'st', liveId: 'lv', injectedIds: ['lv'] })
-  rec('★★ 场景 D 再干净也只到 SCRIPT_ONLY_PASS', d.level === LEVEL.SCRIPT, d.level)
-
-  /* ⑥ 前置闸 */
-  const saved = { ...ENV }
-  ENV.key = ''
-  rec('没设 Key → NOT_RUN', preflight().level === LEVEL.NOT_RUN)
-  ENV.key = 'placeholder-not-a-real-key'
-  ENV.baseUrl = 'http://127.0.0.1:9981/v1'
-  rec('★ baseUrl 指向本机 → BLOCKED（假上游不算真模型）', preflight().level === LEVEL.BLOCKED)
-  Object.assign(ENV, saved)
-
-  const failed = results.filter((one) => !one.pass).length
+  const out = require('./real-experience-selfcheck.cjs').selfcheck({ ROOT, judge, LEVEL, preflight, env: ENV })
   console.log('\n──── 自检 ────')
-  for (const one of results) console.log(`  ${one.pass ? '✓' : '✗'} ${one.name}${one.detail ? ` —— ${one.detail}` : ''}`)
-  console.log(`\n通过 ${results.length - failed} 项，失败 ${failed} 项`)
-  return failed === 0
+  for (const one of out.results) console.log(`  ${one.pass ? '✓' : '✗'} ${one.name}${one.detail ? ` —— ${one.detail}` : ''}`)
+  const failed = out.results.filter((one) => !one.pass).length
+  console.log(`\n通过 ${out.results.length - failed} 项，失败 ${failed} 项`)
+  return out.ok
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -219,7 +102,15 @@ async function runScenarios() {
   }
 
   const cfg = harness.settingsOf(ENV)
-  const wanted = WANT === 'all' ? ['A', 'B', 'C', 'D'] : [WANT]
+  /*
+   * ★ **真实模型循环只跑 A / B / C1 / C2**（第三阶段最终补正）：
+   *   D 验的是**提示装配**，模型根本没被调用 —— 放进真实循环等于白花 token，
+   *   还会让报告里多一个「看起来是真模型验过」的场景。D 在下面单独按确定性方式跑。
+   *
+   *   C 拆成两层：C1（不同工具，基础隔离）与 C2（同工具，危险形状）。
+   */
+  const MODEL_SCENARIOS = ['A', 'B', 'C1', 'C2']
+  const wanted = WANT === 'all' ? MODEL_SCENARIOS : [WANT]
   const reports = []
   const created = []
   let cleanupFailed = false
@@ -234,8 +125,19 @@ async function runScenarios() {
         reports.push(judge.reportOf(key, { ran: false, blocked: `子进程没返回结果（exit=${code}）${stderr ? `：${stderr}` : ''}` }))
         continue
       }
-      const fn = { A: judge.judgeA, B: judge.judgeB, C: judge.judgeC, D: judge.judgeD }[key]
+      const fn = { A: judge.judgeA, B: judge.judgeB, C: judge.judgeC, C1: judge.judgeC1, C2: judge.judgeC2, D: judge.judgeD }[key]
       reports.push(fn(result))
+    }
+    /*
+     * ★ 场景 D 单独跑（`--scenario all` 时）：**不调模型、零 token**，只验提示装配。
+     *   它读的是「哪些经验会被注入」这个纯函数结果，与模型无关 ——
+     *   所以它的等级天花板是 SCRIPT_ONLY_PASS，也不进上面的真实模型循环。
+     */
+    if (WANT === 'all') {
+      const d = await require('./real-experience-scenario-d.cjs').runScenarioD(harness, ENV)
+      reports.push(d.report)
+      /* D 自己的隔离目录也要清理干净；残留同样算清理失败（不许静默） */
+      if (d.leftover.length > 0) cleanupFailed = true
     }
   } finally {
     /* ★ 成功 / 判据失败 / 抛异常，三路都走这里 */
@@ -257,6 +159,11 @@ async function runScenarios() {
   if (levels.includes(LEVEL.FAIL)) return 1
   return 0
 }
+
+/**
+ * 场景 D 由 `real-experience-scenario-d.cjs` 负责（不调模型、零 token、天花板脚本级）。
+ * 调用点在上面 `runScenarios` 里，这里不重复实现。
+ */
 
 /* ── 入口 ──
  * ★ 退出码是**唯一可编程判据**（报告是给人看的，退出码是给脚本看的）：
