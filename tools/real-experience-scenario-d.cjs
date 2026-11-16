@@ -16,9 +16,10 @@ const judge = require('./real-experience-scenarios.cjs')
 /**
  * @param {object} harness `real-experience-harness.cjs`
  * @param {object} env 已校验的环境（这里只需要 model / provider 形状）
+ * @param {{ simulateCleanupFailure?: boolean }} [options] 仅供自检验证清理失败退出码
  * @returns {Promise<{ report: object, leftover: string[] }>}
  */
-async function runScenarioD(harness, env) {
+async function runScenarioD(harness, env, options = {}) {
   const dir = harness.makeRunDir('D')
   const created = [dir]
   let report = null
@@ -31,6 +32,10 @@ async function runScenarioD(harness, env) {
     report = result ? judge.judgeD(result) : judge.reportOf('D', { ran: false, blocked: '子进程没返回结果' })
   } finally {
     leftover = harness.cleanup(created)
+    /* 只在单元测试门禁下模拟残留；真实目录已照常清理，不制造垃圾。 */
+    if (options.simulateCleanupFailure === true && process.env.HARBOR_UNIT_TEST === '1') {
+      leftover.push('负向控制：模拟 D 清理失败')
+    }
   }
   return { report, leftover }
 }

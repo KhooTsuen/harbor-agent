@@ -158,6 +158,24 @@ function snapshotFor(turn, meta = {}) {
       toolCallId: str(one.toolCallId),
       reasons: arr(one.reasons).map(str),
     })),
+    /*
+     * ★ **动作归因记录**（第三阶段收口）：每个动作归因时，`injectedCandidates()`
+     *   对每条候选给出的真实来源。这是「串账」唯一能被抓到的地方 ——
+     *   `delivery` 只看交付，看不到后续归因把 A 的经验算成了 B 的候选。
+     */
+    attribution: arr(turn?.attribution).map((one) => ({
+      failureId: str(one.failureId),
+      toolCallId: str(one.toolCallId),
+      tool: str(one.tool),
+      target: str(one.target),
+      at: num(one.at),
+      adopted: one.adopted === true,
+      candidates: arr(one.candidates).map((c) => ({
+        experienceId: str(c.experienceId),
+        source: str(c.source),
+        at: num(c.at),
+      })),
+    })),
     failures: failures.map(failureOf),
     /* 本轮已经计过次数的经验（防刷那道闸的证据） */
     counted: turn && turn.counted instanceof Set ? [...turn.counted].map(str) : [],

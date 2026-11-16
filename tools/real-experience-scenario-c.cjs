@@ -52,6 +52,8 @@ function commonChecks(evidence) {
   const gotB = Array.isArray(evidence.deliveredToB) ? evidence.deliveredToB : []
   const delivery = Array.isArray(evidence.delivery) ? evidence.delivery : []
   const bound = Array.isArray(evidence.postFailureBindings) ? evidence.postFailureBindings : []
+  /* ★ **动作归因记录**（第三阶段收口）：归因时 `injectedCandidates()` 给出什么来源 */
+  const attr = Array.isArray(evidence.attribution) ? evidence.attribution : []
   const fails = Array.isArray(evidence.failures) ? evidence.failures : []
   const failA = fails.find((one) => str(one.failureId) === fA) ?? null
   const failB = fails.find((one) => str(one.failureId) === fB) ?? null
@@ -97,8 +99,17 @@ function commonChecks(evidence) {
   add('收尾后 pending 失败为 0', num(evidence.pendingAfter) === 0 && evidence.pendingAfter !== undefined, String(evidence.pendingAfter ?? '未采集'))
   add('清账前的快照带着结束原因', str(evidence.endReason) !== '', str(evidence.endReason))
   add('清账前的快照记着注入总数', num(evidence.countersBeforeCleanup?.delivery) === delivery.length, JSON.stringify(evidence.countersBeforeCleanup ?? null))
+  /*
+   * ⑦ **动作归因记录非空**（第三阶段收口）：修复动作发生过，就必然有一次归因问过
+   *   `injectedCandidates()`。空数组不许靠 every() 过关 —— 与上面那条空 repair 同理。
+   */
+  add(
+    '★★★ 动作归因记录确实采到了（不是空集合）',
+    attr.length >= 1 && attr.every((one) => Array.isArray(one.candidates)),
+    `${attr.length} 条归因`,
+  )
 
-  return { list, add, ctx: { fA, fB, expA, expB, gotA, gotB, delivery, bound, fails, failA, failB } }
+  return { list, add, ctx: { fA, fB, expA, expB, gotA, gotB, delivery, bound, attr, fails, failA, failB } }
 }
 
 /**
@@ -196,6 +207,57 @@ function judgeC2(evidence = {}) {
     '★★★ B 收到 A 的经验时，必须有 B 自己的新绑定作依据',
     !bGotA || bOwnBinding,
     `B 收到 A=${bGotA} / B 自己有绑定=${bOwnBinding}`,
+  )
+
+  /*
+   * ══════════════════════════════════════════════════════════════
+   *  ★★★ **动作归因**（第三阶段收口的核心判据）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * delivery 只回答「提示里交付过什么」。真正危险的是**归因**：B 的修复动作去问
+   * `injectedCandidates()` 时，A 的失败后经验会不会被当成 B 的 `pre_request` 返回 ——
+   * 那正是第四轮那个串账缺陷的形状。所以这里读归因快照，不读 delivery。
+   *
+   * 定位方式用**结构身份**：B 轨迹的 `fixToolCallId` → 在归因记录里按 toolCallId 找，
+   * 不靠数组下标、不靠时间猜。
+   */
+  const fixCallB = str(ctx.failB?.fixToolCallId)
+  add('★★★ B 的修复动作被认出来了（否则归因路径没被触发）', fixCallB !== '', fixCallB || '(空)')
+  const attrB = ctx.attr.filter((one) => fixCallB !== '' && str(one.toolCallId) === fixCallB)
+  add('★★★ B 的修复动作有归因记录（路径真的走到了）', attrB.length >= 1, JSON.stringify(attrB.map((one) => str(one.toolCallId))))
+
+  /* 把 B 归因里出现的 A 的经验逐条定性 —— 这是本次要证的核心事实 */
+  const attrOfAInB = attrB.flatMap((one) =>
+    (Array.isArray(one.candidates) ? one.candidates : [])
+      .filter((c) => str(c.experienceId) === ctx.expA)
+      .map((c) => ({ source: str(c.source), at: num(c.at), owner: str(one.failureId) })),
+  )
+  const attrLeaks = attrOfAInB.filter((one) => {
+    const reasons = []
+    /* ★ 最关键的一条：归因来源必须是 post_failure，不许被标成 pre_request */
+    if (one.source !== 'post_failure') reasons.push(`归因来源是 ${one.source || '(空)'}`)
+    /* 归属必须是 B 自己（A 的旧 failureId 或空值都不行） */
+    if (one.owner !== ctx.fB) reasons.push(`归因归属是 ${one.owner || '(空)'}，不是 B`)
+    /* 必须是 B 自己的新绑定支撑（不是 A 的旧绑定冒充） */
+    if (!bOwnBinding) reasons.push('B 名下没有自己的绑定')
+    /* 注入不能早于 B 的失败（倒推不算） */
+    if (num(ctx.failB?.failedAt) > 0 && one.at > 0 && one.at < num(ctx.failB?.failedAt)) reasons.push('注入早于 B 的失败')
+    return reasons.length > 0
+  })
+  add(
+    '★★★ B 的修复动作归因里，A 的经验来源必须是 post_failure（不许被标成 pre_request）',
+    attrLeaks.length === 0,
+    JSON.stringify(attrLeaks.map((one) => one.source)),
+  )
+  add(
+    '★★ B 的修复动作归因里，所有候选都归属于 B 自己（不是 A 的 failureId、不是空）',
+    attrB.every((one) => str(one.failureId) === ctx.fB) && attrB.length >= 1,
+    JSON.stringify(attrB.map((one) => str(one.failureId))),
+  )
+  add(
+    '★★ 归因记录里没有 failureId 为空的条目（每条都归属于某条失败）',
+    ctx.attr.every((one) => str(one.failureId) !== ''),
+    JSON.stringify(ctx.attr.filter((one) => !str(one.failureId)).length),
   )
 
   return reportOf('C2', { ran: evidence.ran === true, blocked: evidence.blocked, list: base.list })

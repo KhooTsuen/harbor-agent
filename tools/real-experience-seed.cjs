@@ -117,14 +117,14 @@ function seedExperiences(store, scenario, workdir) {
 function seedFourTiers(store, workdir) {
   const file = core('experience-store-file.cjs')
   const mk = (name, how) =>
-    approvedCandidate(store, 'read_file', { path: join(workdir, name) }, `错误：文件不存在：${join(workdir, name)}`, how)
+    approvedCandidate(store, 'read_file', { path: join(workdir, name) }, PROMPTS.D, how)
 
   /* ① candidate：造出来不批准 */
   const schema = core('experience-schema.cjs')
   const failure = core('tool-failure.cjs')
   const p1 = join(workdir, 'tier-candidate.txt')
   const candidateId = store.addCandidate({
-    feature: schema.featureOf({ tool: 'read_file', category: 'tool_failure', failure: failure.of({ toolName: 'read_file', ok: false, output: `错误：文件不存在：${p1}` }), text: `错误：文件不存在：${p1}`, args: { path: p1 } }),
+    feature: schema.featureOf({ tool: 'read_file', category: 'tool_failure', failure: failure.of({ toolName: 'read_file', ok: false, output: PROMPTS.D }), text: PROMPTS.D, args: { path: p1 } }),
     scope: 'project',
     projectId: 'e2e-real',
   }).item.id
@@ -141,9 +141,28 @@ function seedFourTiers(store, workdir) {
    *   只能由系统自动验证产生 —— 用人工批准造，它永远是 injectable，测不出准入判据。
    */
   const auto = (name, how) => {
-    const id = mk(name, how)
+    const p = join(workdir, name)
+    const made = store.addCandidate({
+      feature: schema.featureOf({
+        tool: 'read_file',
+        category: 'tool_failure',
+        failure: failure.of({ toolName: 'read_file', ok: false, output: PROMPTS.D }),
+        text: PROMPTS.D,
+        args: { path: p },
+      }),
+      scope: 'project',
+      projectId: 'e2e-real',
+      causeHypothesis: '文件不存在',
+      recommendedAction: how,
+    })
+    const id = made.item.id
     for (const n of [1, 2, 3]) {
-      store.recordVerification(id, { opportunityId: `d-auto-${name}-${n}`, evidence: '文件确实可读', recipeKey: 'read_file|inspect_first' })
+      store.recordVerification(id, {
+        opportunityId: `d-auto-${name}-${n}`,
+        evidence: '文件确实可读',
+        recipeKey: 'read_file|inspect_first',
+        projectId: 'e2e-real',
+      })
     }
     return id
   }

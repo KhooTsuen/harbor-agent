@@ -38,6 +38,7 @@ export async function run() {
       { source: 'pre_request', experienceId: 'exp-1', at: 10, failureId: '', target: '', toolCallId: '', reasons: [] },
       { source: 'post_failure', experienceId: 'exp-2', at: 20, failureId: 'f-1', target: 'a.txt', toolCallId: 'call-1', reasons: [] },
     ],
+    attribution: [{ failureId: 'f-1', toolCallId: 'call-2', tool: 'write_file', target: 'a.txt', adopted: true, candidates: [{ experienceId: 'exp-2', source: 'post_failure', failureId: 'f-1' }] }],
     failures: new Map([
       [
         'f-1',
@@ -69,6 +70,7 @@ export async function run() {
   check('★★ delivery 单独记（实际交付），带来源枚举', snap.delivery.length === 2 && snap.delivery.map((one) => one.source).join(',') === 'pre_request,post_failure')
   check('★★ 失败轨迹带 target + toolCallId（A/B 归属要靠它们）', snap.failures[0].target === 'a.txt' && snap.failures[0].toolCallId === 'call-1')
   check('★★ repair 与 verifier 是两个不同调用 id', snap.failures[0].fixToolCallId === 'call-2' && snap.failures[0].verifyToolCallId === 'call-3')
+  check('★★ 动作归因保留真实候选来源', snap.attribution[0].candidates[0].source === 'post_failure')
   check('★ 计数带清账前规模', snap.counters.activeTurns === 1 && snap.counters.delivery === 2)
   check('★★ 快照可序列化且不含疑似密钥形态', !/sk-[A-Za-z0-9]{8,}/.test(JSON.stringify(snap)))
 
@@ -89,6 +91,7 @@ export async function run() {
     toolCallIdB: 'call-B',
     experienceIdA: 'expA',
     experienceIdB: 'expB',
+    attribution: [{ failureId: 'f-A', toolCallId: 'fix-A', candidates: [{ experienceId: 'expA', source: 'post_failure', failureId: 'f-A' }] }],
     unboundPostFailure: 0,
     endReason: 'completed',
     /* ★ 新口径：B 之前 / B 之后的验证数（不是「场景开始前」） */
@@ -143,7 +146,7 @@ export async function run() {
   check('★★ 无归属绑定 → 判红', orphan.level === scenarios.LEVEL.FAIL, orphan.level)
 
   /* 场景 D 天花板固定 */
-  const d = scenarios.judgeD({ ran: true, liveId: 'x', injectedIds: ['x'], candidateId: 'c', suspendedId: 's', staleId: 't' })
+  const d = scenarios.judgeD({ ran: true, liveId: 'x', injectedIds: ['x'], candidateId: 'c', suspendedId: 's', staleId: 't', modelCalls: 0 })
   check('★★ 场景 D 再干净也只到 SCRIPT_ONLY_PASS', d.level === scenarios.LEVEL.SCRIPT, d.level)
 
   /* ══════════════════════════════════════════════════════════
@@ -242,6 +245,22 @@ export async function run() {
   check('★★ 负向控制红在「交付被清空」这条判据上', String(badRun.stdout ?? '').includes('✗ ★ A 实际收到了属于 A 的经验'))
   check('★★ 负向控制也把隔离目录清干净了（异常路径不漏）', String(badRun.stdout ?? '').includes('隔离目录清理 = 干净'))
   check('★★ 负向控制没有读真实凭证（不联网、不需要 Key）', !String(badRun.stderr ?? '').includes('HARBOR_E2E_API_KEY'))
+
+  const attributionRun = runScripted(['--scenario', 'C2', '--attribution-control'])
+  check('★★★ 只污染动作归因来源也必须退出 1', attributionRun.status === 1, `exit=${attributionRun.status}`)
+  check('★★ 归因负例红在 post_failure 来源判据', String(attributionRun.stdout ?? '').includes('✗ ★★★ B 的修复动作归因里'))
+  const blockedRun = runScripted(['--scenario', 'C2', '--blocked-control'])
+  check('★★★ 有 result 但 ran=false / blocked 必须退出 3', blockedRun.status === 3, `exit=${blockedRun.status}`)
+  check('★★ 阻断负例也清理干净', String(blockedRun.stdout ?? '').includes('隔离目录清理 = 干净'))
+
+  const realTool = join(ROOT, 'tools/e2e-real-experience.mjs')
+  const runRealTool = (args, extraEnv = {}) => spawnSync(process.execPath, [realTool, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 180000, env: { ...process.env, HARBOR_E2E_API_KEY: '', ...extraEnv } })
+  const dRun = runRealTool(['--scenario', 'D'])
+  check('★★★ D 无 Key 仍通过，且明确 modelCalls=0', dRun.status === 0 && String(dRun.stdout ?? '').includes('模型调用数为 0'), `exit=${dRun.status}`)
+  const cleanupRun = runRealTool(['--scenario', 'D', '--cleanup-control'], { HARBOR_UNIT_TEST: '1' })
+  check('★★★ D 的清理失败不能被成功结果覆盖', cleanupRun.status === 4, `exit=${cleanupRun.status}`)
+  const unknownRun = runRealTool(['--scenario', 'not-a-scenario'])
+  check('★★★ 未知场景在建目录 / 发请求前退出 5', unknownRun.status === 5 && String(unknownRun.stdout ?? '').includes('未创建任何目录、未发起任何请求'), `exit=${unknownRun.status}`)
 
   /* ══════════════════════════════════════════════════════════
      ⑥ 正式运行不返回测试诊断字段（缺口⑤-1）

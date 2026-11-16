@@ -33,7 +33,7 @@ function argsOf() {
 }
 
 /* ★ 测试消息与夹具铺设搬到了 real-experience-seed.cjs（那边加 C2 之后这里贴行数红线） */
-const { PROMPTS, seedWorkspace, seedExperiences } = require('./real-experience-seed.cjs')
+const { PROMPTS, seedWorkspace, seedExperiences, seedFourTiers } = require('./real-experience-seed.cjs')
 
 /**
  * 跑一轮真模型对话，收集结构化证据。
@@ -138,6 +138,11 @@ async function runScenario(payload) {
     /* ★ 实际交付（谁真的进了这一轮上下文）—— 场景 C 的核心证据 */
     delivery: Array.isArray(shot?.delivery) ? shot.delivery : [],
     postFailureBindings: Array.isArray(shot?.postFailure) ? shot.postFailure : [],
+    /*
+     * ★ **动作归因记录**（第三阶段收口）：归因时 `injectedCandidates()` 给每条候选的
+     *   真实来源。C2 的判据读它 —— 因为串账发生在归因，不在交付。
+     */
+    attribution: Array.isArray(shot?.attribution) ? shot.attribution : [],
     /* 失败轨迹（含 target / toolCallId / repair / verifier） */
     failures: Array.isArray(shot?.failures) ? shot.failures : [],
     /* 修复动作：经验上持久化的那份 repair（不是验收动作） */
@@ -147,7 +152,16 @@ async function runScenario(payload) {
     verificationsAfter: (item?.verifications ?? []).map((one) => ({ verifier: one.verifier, toolCallId: one.toolCallId })),
     verifierId: String((item?.verifications ?? []).at(-1)?.verifier ?? ''),
     verifierToolCallId: String((item?.verifications ?? []).at(-1)?.toolCallId ?? ''),
-    toolCalls: toolRuns.map((one) => ({ id: one.id, name: one.name, ok: one.ok === true })),
+    /*
+     * 每个调用的**极简结论**：只留前 120 字符（`write_file` 会回「新建 <路径>（字节数）」，
+     * 那是定位「ok=true 却看不到产出」的唯一线索）。内核已先过一遍脱敏。
+     */
+    toolCalls: toolRuns.map((one) => ({
+      id: one.id,
+      name: one.name,
+      ok: one.ok === true,
+      brief: String(one.output ?? '').replace(/\s+/g, ' ').slice(0, 120),
+    })),
     activeTurnsAfter,
     pendingAfter,
     /* 场景 C（两层）：B 之前 / B 之后的 A 验证数（见下面按时间戳切分） */

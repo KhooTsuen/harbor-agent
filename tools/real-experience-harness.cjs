@@ -45,13 +45,20 @@ function makeRunDir(scenario) {
 /**
  * 铺**最小**测试数据：只写 config.json。
  * ★ 绝不写 credentials.json —— Key 走进程内通道，磁盘上一个字节都没有。
+ *
+ * ★ 关掉两个**写入前置闸**（`assistant.planFirst` / `assistant.clarifyFirst`）：
+ *   与 `tools.permission: 'full'` 完全同一个理由 —— 验收验的是**经验闭环**，
+ *   不是「计划门禁拦没拦住」。实测（C2）：A 链写过一次文件后，B 链的
+ *   `write_file` 被「先给计划再动手」拦下，工具返回 ok=true 但正文是「拦下了」、
+ *   文件根本没写 —— 于是 B 没有修复动作，最危险的归因路径压根走不到。
+ *   门禁本身由自检 `190` 单独覆盖，不靠这里验。
  */
 function seedConfig(dataDir, cfg) {
   const config = {
     version: 1,
     theme: 'default',
     providers: [{ name: cfg.provider, baseUrl: cfg.baseUrl, credentialRef: REF, enabled: true, models: [cfg.model] }],
-    assistant: { model: cfg.model },
+    assistant: { model: cfg.model, planFirst: false, clarifyFirst: false },
     security: { network: { mode: 'allow' } },
     tools: { permission: 'full' },
   }

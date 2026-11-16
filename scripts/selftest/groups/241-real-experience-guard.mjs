@@ -111,6 +111,7 @@ export async function run() {
       toolCallIdB: 'call-B',
       experienceIdA: 'expA',
       experienceIdB: 'expB',
+      attribution: [{ failureId: 'f-A', toolCallId: 'fix-A', candidates: [{ experienceId: 'expA', source: 'post_failure', failureId: 'f-A' }] }],
       unboundPostFailure: 0,
       endReason: 'completed',
       /* ★ 新口径：B 之前 / B 之后的验证数（旧字段 verificationsOfA 已废） */
@@ -213,6 +214,7 @@ export async function run() {
         staleId: 'st',
         liveId: 'lv',
         injectedIds: ['lv'],
+        modelCalls: 0,
       })
       check('★★★ 场景 D 再干净也只到 SCRIPT_ONLY_PASS（不许当成真模型通过）', d.level === judge.LEVEL.SCRIPT, d.level)
       check('它的判据本身是全过的（只是等级有天花板）', d.checks.every((one) => one.pass))

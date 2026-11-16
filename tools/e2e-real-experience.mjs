@@ -12,7 +12,7 @@
  *   --selfcheck   确定性自检（不调模型）      --plan   只说明会怎么做
  *   --scenario A  真跑一个场景（A/B/C1/C2）   --scenario all  真跑 A/B/C1/C2 + D（D 不调模型）
  *
- * ── 退出码 ── 0 通过 / 1 FAIL / 2 NOT_RUN / 3 BLOCKED / 4 清理失败
+ * ── 退出码 ── 0 通过 / 1 FAIL / 2 NOT_RUN / 3 BLOCKED / 4 清理失败 / 5 参数错误
  */
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -27,6 +27,7 @@ const { LEVEL } = judge
 const ARGS = process.argv.slice(2)
 const SELFCHECK = ARGS.includes('--selfcheck')
 const PLAN_ONLY = ARGS.includes('--plan')
+const CLEANUP_CONTROL = ARGS.includes('--cleanup-control') && process.env.HARBOR_UNIT_TEST === '1'
 const WANT = (() => {
   const i = ARGS.indexOf('--scenario')
   return i >= 0 && ARGS[i + 1] ? String(ARGS[i + 1]) : 'all'
@@ -88,9 +89,60 @@ function selfcheck() {
 }
 
 /* ══════════════════════════════════════════════════════════════
-   真跑（本轮不执行）
+   真跑
    ══════════════════════════════════════════════════════════════ */
+
+/** 场景名白名单（`C` 是旧名，等价于 C1）—— 未知名字在**创建目录 / 调模型之前**就拒绝 */
+const SCENARIO_ALIAS = { C: 'C1' }
+const MODEL_SCENARIOS = ['A', 'B', 'C1', 'C2']
+const ALL_SCENARIOS = new Set([...MODEL_SCENARIOS, 'D', 'all'])
+
+/** 通过清单：**只有列在这里的等级才算成功**（D 的天花板是脚本级） */
+const PASS_LEVELS = new Set([LEVEL.REAL, LEVEL.SCRIPT])
+
+/** 把用户写的场景名规范化；不认识返回空串（调用方据此拒绝） */
+function normalizeWant(raw) {
+  const key = String(raw ?? '').trim()
+  if (!key) return 'all'
+  const upper = SCENARIO_ALIAS[key.toUpperCase()] ?? key.toUpperCase()
+  return ALL_SCENARIOS.has(upper) || ALL_SCENARIOS.has(key) ? (ALL_SCENARIOS.has(key) ? key : upper) : ''
+}
+
+/**
+ * 只跑确定性场景 D：**不要 Key、不过 preflight、不建真实模型子进程**。
+ *
+ * ★ 为什么单独一条路（第三阶段收口）：D 验的是「哪些经验能进提示」，那发生在
+ *   提示装配阶段 —— 模型根本没被调用。旧实现把 D 塞进真实模型循环，于是
+ *   `--scenario D` 也会先去 `preflight()` 要 API Key，没 Key 就报 NOT_RUN 退 2，
+ *   明明它一个 token 都不花。
+ */
+async function runOnlyD() {
+  const d = await require('./real-experience-scenario-d.cjs').runScenarioD(harness, ENV, {
+    simulateCleanupFailure: CLEANUP_CONTROL,
+  })
+  const note = d.leftover.length > 0 ? `清理失败，残留：${d.leftover.join('；')}` : '隔离数据已清理（D 不调模型）'
+  printReport([d.report], note)
+  if (d.leftover.length > 0) return 4
+  if (!PASS_LEVELS.has(d.report.level)) return d.report.level === LEVEL.BLOCKED ? 3 : 1
+  return 0
+}
+
 async function runScenarios() {
+  /*
+   * ① **未知场景名先拒绝**（第三阶段收口）：旧实现在 `fn` 映射里取不到函数，
+   *    一路跑到 KPI 之后才在运行时崩 —— 既没明确退出码，也已经白建了目录。
+   */
+  const wanted = normalizeWant(WANT)
+  if (!wanted) {
+    console.log(`\n未知场景：${WANT}`)
+    console.log(`  可用：${[...ALL_SCENARIOS].join(' / ')}（C 等价于 C1）`)
+    console.log('  未创建任何目录、未发起任何请求。')
+    return 5
+  }
+
+  /* ② D 走确定性路径：不需要 Key，也不进真实模型循环 */
+  if (wanted === 'D') return runOnlyD()
+
   const pre = preflight()
   if (!pre.ok) {
     console.log('\nREAL_MODEL_NOT_RUN')
@@ -103,20 +155,18 @@ async function runScenarios() {
 
   const cfg = harness.settingsOf(ENV)
   /*
-   * ★ **真实模型循环只跑 A / B / C1 / C2**（第三阶段最终补正）：
-   *   D 验的是**提示装配**，模型根本没被调用 —— 放进真实循环等于白花 token，
-   *   还会让报告里多一个「看起来是真模型验过」的场景。D 在下面单独按确定性方式跑。
-   *
-   *   C 拆成两层：C1（不同工具，基础隔离）与 C2（同工具，危险形状）。
+   * ★ **真实模型循环只跑 A / B / C1 / C2**：D 验的是**提示装配**，模型没被调用 ——
+   *   放进真实循环等于白花 token，还会让报告里多一个「看起来是真模型验过」的场景。
    */
-  const MODEL_SCENARIOS = ['A', 'B', 'C1', 'C2']
-  const wanted = WANT === 'all' ? MODEL_SCENARIOS : [WANT]
+  const list = wanted === 'all' ? MODEL_SCENARIOS : [wanted]
   const reports = []
   const created = []
+  /* ★ **累积**清理失败：D 的残留不许被后面的成功清理覆盖掉 */
   let cleanupFailed = false
+  const leftoverNotes = []
 
   try {
-    for (const key of wanted) {
+    for (const key of list) {
       const dir = harness.makeRunDir(key)
       created.push(dir)
       const { credentialRef } = harness.seedConfig(dir, cfg)
@@ -125,38 +175,41 @@ async function runScenarios() {
         reports.push(judge.reportOf(key, { ran: false, blocked: `子进程没返回结果（exit=${code}）${stderr ? `：${stderr}` : ''}` }))
         continue
       }
-      const fn = { A: judge.judgeA, B: judge.judgeB, C: judge.judgeC, C1: judge.judgeC1, C2: judge.judgeC2, D: judge.judgeD }[key]
+      const fn = { A: judge.judgeA, B: judge.judgeB, C1: judge.judgeC1, C2: judge.judgeC2 }[key]
       reports.push(fn(result))
     }
-    /*
-     * ★ 场景 D 单独跑（`--scenario all` 时）：**不调模型、零 token**，只验提示装配。
-     *   它读的是「哪些经验会被注入」这个纯函数结果，与模型无关 ——
-     *   所以它的等级天花板是 SCRIPT_ONLY_PASS，也不进上面的真实模型循环。
-     */
-    if (WANT === 'all') {
-      const d = await require('./real-experience-scenario-d.cjs').runScenarioD(harness, ENV)
+    /* D 单独按确定性方式跑（`all` 时）；它的残留单独记，不与上面的互相覆盖 */
+    if (wanted === 'all') {
+      const d = await require('./real-experience-scenario-d.cjs').runScenarioD(harness, ENV, {
+        simulateCleanupFailure: CLEANUP_CONTROL,
+      })
       reports.push(d.report)
-      /* D 自己的隔离目录也要清理干净；残留同样算清理失败（不许静默） */
-      if (d.leftover.length > 0) cleanupFailed = true
+      if (d.leftover.length > 0) {
+        cleanupFailed = true
+        leftoverNotes.push(...d.leftover)
+      }
     }
   } finally {
     /* ★ 成功 / 判据失败 / 抛异常，三路都走这里 */
     const leftover = harness.cleanup(created)
-    cleanupFailed = leftover.length > 0
-    printReport(reports, cleanupFailed ? `清理失败，残留：${leftover.join('；')}` : '隔离数据已清理')
+    /* ★ **累积**，不是覆盖 —— 旧实现这一行把 D 的失败直接抹掉了 */
+    cleanupFailed = cleanupFailed || leftover.length > 0
+    leftoverNotes.push(...leftover)
+    printReport(reports, cleanupFailed ? `清理失败，残留：${leftoverNotes.join('；')}` : '隔离数据已清理')
   }
 
   if (cleanupFailed) return 4
   /*
-   * ★ 退出码优先级（第三阶段补正，实测缺陷：子进程 BLOCKED 时顶层曾返回 0）：
-   *   4 清理失败 → 3 任一 BLOCKED → 2 全部 NOT_RUN → 1 任一已执行 FAIL → 0 达各自等级
-   *   混合结果里**只要有一个 BLOCKED，就不许退 0**。
+   * 退出码优先级：4 清理失败 → 3 任一 BLOCKED → 2 全部 NOT_RUN → 1 任一 FAIL → 0 达各自等级
+   * 混合结果里**只要有一个 BLOCKED / NOT_RUN，就不许退 0**。
    */
   const levels = reports.map((one) => one.level)
   if (levels.includes(LEVEL.BLOCKED)) return 3
-  if (levels.length > 0 && levels.every((one) => one === LEVEL.NOT_RUN)) return 2
+  if (levels.length === 0 || levels.every((one) => one === LEVEL.NOT_RUN)) return 2
   if (levels.includes(LEVEL.NOT_RUN)) return 3
   if (levels.includes(LEVEL.FAIL)) return 1
+  /* ★ 成功白名单：不在清单里的等级（例如漏压的 REAL）也不算过 */
+  if (!levels.every((one) => PASS_LEVELS.has(one))) return 1
   return 0
 }
 
@@ -172,6 +225,7 @@ async function runScenarios() {
  *   2 = NOT_RUN（没设环境变量 —— 不代表失败）
  *   3 = BLOCKED（凭证被挡：baseUrl 指向本机等）
  *   4 = 清理失败（隔离目录残留，必须让人知道）
+ *   5 = 参数错误（未知场景；在建目录 / 发请求之前拒绝）
  */
 if (PLAN_ONLY) {
   /* ★ 先把「有没有 Key」算成布尔再打印：正文里不出现 ENV.key，将来误改成插值也漏不出去 */

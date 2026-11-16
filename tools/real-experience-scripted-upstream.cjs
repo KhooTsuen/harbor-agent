@@ -87,6 +87,22 @@ function makeUpstream(options = {}) {
         res.end()
         return
       }
+      /*
+       * ★ **C2 的 B 链必须也走完「修复 + 验证」**（第三阶段收口）：
+       *   旧剧本到 B 失败就收尾，于是 B 根本没有修复动作 —— 也就没有一次
+       *   「B 的动作去问 injectedCandidates()」的归因，最危险的路径压根没被触发。
+       *   现在 B 也修复、也验证，归因快照里才会有「B 的动作拿到了什么候选」。
+       */
+      if (scenario === 'C2' && round === 5) {
+        res.write(toolRound('call_r5', 'write_file', { path: 'missing-b.txt', content: 'created\n' }))
+        res.end()
+        return
+      }
+      if (scenario === 'C2' && round === 6) {
+        res.write(toolRound('call_r6', 'read_file', { path: 'missing-b.txt' }))
+        res.end()
+        return
+      }
       res.write([chunk({ role: 'assistant', content: '这一轮到此为止。' }), chunk({}, 'stop'), 'data: [DONE]\n\n'].join(''))
       res.end()
     })

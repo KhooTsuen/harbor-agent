@@ -21,6 +21,8 @@
  */
 const store = require('./experience-store.cjs')
 const trace = require('./experience-trace.cjs')
+/* ★ 动作归因记录在账本本体（`noteAttribution`），与 `noteDelivery` 同源 */
+const ledger = require('./experience-ledger.cjs')
 const recipe = require('./experience-recipe.cjs')
 const actions = require('./experience-actions.cjs')
 const verify = require('./experience-verify.cjs')
@@ -114,6 +116,9 @@ function tryRecover(input = {}) {
     facts: input.facts ?? {},
   })
   const changed = said.accepted === true
+  const candidates = injectedCandidates(turn, input.args ?? null, {
+    failureId: String(pending.failureId ?? ''),
+  })
   const act = trace.noteRecoveryAction(turn, pending, {
     tool: toolName,
     args: input.args ?? null,
@@ -123,9 +128,22 @@ function tryRecover(input = {}) {
     targetChanged: changed,
     /* ★ 显式依赖（「这个配置就是那条命令的输入」）—— 只有调用方明说才传 */
     dependsOn: input.dependsOn,
-    candidates: injectedCandidates(turn, input.args ?? null, {
-      failureId: String(pending.failureId ?? ''),
-    }),
+    candidates,
+  })
+  /*
+   * ★ **动作归因快照**（第三阶段收口）：把 `injectedCandidates()` **刚才真实返回**的
+   *   来源记下来。`delivery` 只证明「提示交付过什么」，证明不了「归因时它被当成谁的候选」——
+   *   而串账恰恰发生在归因这一步（A 的失败后经验被当成 B 的 `pre_request`）。
+   *
+   *   记的是生产函数的真实返回值，不是调用方重新推算的第二套算法。
+   */
+  ledger.noteAttribution(turn, {
+    failureId: String(pending.failureId ?? ''),
+    toolCallId: callId,
+    tool: toolName,
+    target,
+    adopted: act.adopted === true,
+    candidates,
   })
 
   /* 用了注入过的那条经验，而且这个动作真的够格当修复 → 走「采用」 */

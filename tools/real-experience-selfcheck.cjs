@@ -52,6 +52,7 @@ function selfcheck(ctx) {
     toolCallIdB: 'call-B',
     experienceIdA: 'expA',
     experienceIdB: 'expB',
+    attribution: [{ failureId: 'f-A', toolCallId: 'fix-A', candidates: [{ experienceId: 'expA', source: 'post_failure', failureId: 'f-A' }] }],
     unboundPostFailure: 0,
     endReason: 'completed',
     countersBeforeCleanup: { delivery: 2 },
@@ -103,7 +104,7 @@ function selfcheck(ctx) {
   rec('★★★ B 给 A 多记一次验证 → 判 FAIL', overCredit.level === LEVEL.FAIL, overCredit.level)
 
   /* ── ③ 场景 D 天花板 ── */
-  const d = judge.judgeD({ ran: true, candidateId: 'c', suspendedId: 's', staleId: 'st', liveId: 'lv', injectedIds: ['lv'] })
+  const d = judge.judgeD({ ran: true, candidateId: 'c', suspendedId: 's', staleId: 'st', liveId: 'lv', injectedIds: ['lv'], modelCalls: 0 })
   rec('★★★ 场景 D 再干净也只到 SCRIPT_ONLY_PASS', d.level === LEVEL.SCRIPT, d.level)
 
   /* ── ④ 预检 ── */

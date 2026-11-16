@@ -102,6 +102,7 @@ function judgeD(evidence = {}) {
   add('验证器过期的 verified 没进提示', !has(evidence.staleId), String(evidence.staleId ?? ''))
   add('当前可注入的 verified 进了提示', has(evidence.liveId), String(evidence.liveId ?? ''))
   add('注入总数正好 1（没有夹带）', ids.length === 1, `注入 ${ids.length} 条`)
+  add('模型调用数为 0（D 只验提示装配）', Number(evidence.modelCalls ?? -1) === 0, String(evidence.modelCalls ?? '未采集'))
 
   return reportOf('D', { ran: evidence.ran === true, blocked: evidence.blocked, list })
 }
