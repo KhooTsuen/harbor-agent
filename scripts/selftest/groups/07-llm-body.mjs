@@ -50,6 +50,15 @@ export async function run() {
   check('★ 丢掉 temperature', reasoning.temperature === undefined)
   check('★ 丢掉 top_p', reasoning.top_p === undefined)
 
+  for (const model of ['gpt-6-astra', 'openai/gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-sol']) {
+    const body = buildChatBody({ model, messages: [], temperature: 0.7, topP: 0.9, maxTokens: 256, reasoningEffort: 'low' })
+    check(`${model} 采用新版 GPT 请求参数`, body.model === model && body.max_completion_tokens === 256 &&
+      body.max_tokens === undefined && body.temperature === undefined && body.top_p === undefined && body.reasoning_effort === 'low')
+  }
+  check('GPT-6 标签后缀不影响家族识别，GPT-60 不误判', isReasoningModel('openai/gpt-6:free') && !isReasoningModel('gpt-60'))
+  check('中转站仍可显式覆盖 GPT-6 的参数', buildChatBody({ model: 'gpt-6.2-sol', messages: [],
+    maxTokens: 256, provider: { omitParams: ['max_completion_tokens'], extraBody: { max_tokens: 512 } } }).max_tokens === 512)
+
   const normal = buildChatBody({ model: 'gpt-4o', messages: [], temperature: 0.7, maxTokens: 512 })
   check('普通模型照旧带 temperature', normal.temperature === 0.7)
   check('普通模型照旧带 max_tokens', normal.max_tokens === 512)

@@ -112,4 +112,13 @@ describe('12a：分母 = min(模型窗口 × 0.8, 用户上限)', () => {
     expect(modelWindowOf(matrix, '没听说过的模型')).toBeNull()
     expect(modelWindowOf(undefined, 'deepseek-v4')).toBeNull()
   })
+
+  it('按会话绑定的服务商取上下文容量，未命中时不借另一家的同名配置', () => {
+    const matrix = {
+      models: { shared: { caps: { context_window: 128_000 } } },
+      providers: { second: { shared: { caps: { context_window: 32_000 } } } },
+    } as never
+    expect(modelWindowOf(matrix, 'shared', 'second')).toBe(32_000)
+    expect(modelWindowOf(matrix, 'shared', 'missing')).toBeNull()
+  })
 })

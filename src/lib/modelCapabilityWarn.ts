@@ -62,7 +62,7 @@ export interface CapabilityWarning {
 /**
  * 把缺口写成一句话（没有缺口返回 null）。
  *
- * 措辞里带「据预设」，不许出现「已检测/不支持」这种像实测过的说法。
+ * 能力声明来自内置预设或用户覆盖。
  */
 export function explainGaps(input: {
   model: string
@@ -76,7 +76,7 @@ export function explainGaps(input: {
   if (hard.length > 0) {
     return {
       level: 'warn',
-      text: `据内置预设，${input.model} 不支持「${hard.join('、')}」—— 这轮很可能失败`,
+      text: `按模型能力设置，${input.model} 不支持「${hard.join('、')}」—— 这轮很可能失败`,
     }
   }
   return {
@@ -92,7 +92,14 @@ export function infoOf(
   providerId?: string,
 ): ModelCapabilityInfo | undefined {
   const name = model.trim()
-  return (providerId ? matrix?.providers?.[providerId]?.[name] : undefined) ?? matrix?.models[name]
+  const scoped = matrix?.providers
+  const models =
+    providerId && scoped
+      ? Object.hasOwn(scoped, providerId)
+        ? scoped[providerId]
+        : undefined
+      : matrix?.models
+  return models && Object.hasOwn(models, name) ? models[name] : undefined
 }
 
 /* ══════════════════════════════════════════════════════════════

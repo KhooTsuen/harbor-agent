@@ -26,7 +26,7 @@ function buildUrl(baseUrl, chatPath) {
  * （`openai/o3-mini`、`deepseek-ai/DeepSeek-R1`）。
  * 写成 `/^(o1|o3|...)/` 的话，这些端点上的 o 系模型照样会 400。
  */
-const REASONING_MODEL = /(^|\/)(o1|o3|o4|gpt-5)(?=[-.]|$)/i
+const REASONING_MODEL = /(^|\/)(o1|o3|o4|gpt-[56])(?=[-.:]|$)/i
 
 function isReasoningModel(model) {
   return REASONING_MODEL.test(String(model ?? ''))

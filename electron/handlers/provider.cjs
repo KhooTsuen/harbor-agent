@@ -1,18 +1,38 @@
 /**
  * IPC：供应商
  *
- * 从 main.cjs 拆出来的（那边过 300 行了）。两个通道：
- *   · 测连接 —— 设置页点「测试」时用
- *   · 拉模型清单 —— 让用户从下拉里挑，而不是手打模型名
- *
- * 两个都必须先确认「有供应商、填了 baseUrl、有 Key」，否则报出来的
- * 全是 fetch failed 之类看不懂的东西。
+ * 处理连接测试、模型清单、余额和已配置模型的独立能力实测。
  */
 
+const { createHash } = require('node:crypto')
 const config = require('../core/config.cjs')
 const log = require('../core/log.cjs')
+const { canHttp } = require('../core/provider-kinds.cjs')
+const { redact } = require('../core/redact.cjs')
+const { isNonChatModel } = require('../core/model-list-metadata.cjs')
+
+function inspectAddress(baseUrl) {
+  try {
+    const url = new URL(baseUrl)
+    const authority = /^https?:\/\/([^/?#\\]*)/i.exec(baseUrl.trim())?.[1] ?? ''
+    return {
+      hasCredentials: Boolean(url.username || url.password || authority.includes('@')),
+      // 同时查原始主机，避免 URL 将 127.1、十六进制等别名规范化后放行。
+      loopback: /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(authority),
+    }
+  } catch {
+    return { hasCredentials: false, loopback: false }
+  }
+}
+
+function catalogScope(target, apiKey) {
+  return createHash('sha256').update(JSON.stringify([target.baseUrl, target.chatPath, target.credentialRef, apiKey])).digest('hex')
+}
 
 function register({ ipcMain }) {
+  const probing = new Set()
+  // 只用显式刷新取回的证据，能力实测本身不重复拉清单。
+  const catalogEvidence = new Map()
   /* ── 供应商测连接 ───────────────────────────────────────── */
   ipcMain.handle('provider:ping', async (_event, providerId) => {
     const llm = require('../core/llm.cjs')
@@ -47,17 +67,24 @@ function register({ ipcMain }) {
     const target = providerId ? all.find((p) => p.id === providerId) : config.activeProvider()
     if (!target) return { ok: false, error: '没有可用的供应商' }
     if (!target.baseUrl) return { ok: false, error: '这个供应商还没填接口地址' }
-    if (!config.hasKey(target)) return { ok: false, error: `${target.name} 还没填 API Key` }
-
+    const address = inspectAddress(target.baseUrl)
+    if (address.hasCredentials) return { ok: false, error: '接口地址不能包含用户名或密码' }
     try {
-      const result = await llm.listModels({
-        baseUrl: target.baseUrl,
-        apiKey: config.providerKey(target),
-      })
-      if (result.ok) log.info(`拉取模型清单：${target.id} 得到 ${result.models.length} 个`)
+      const apiKey = config.providerKey(target)
+      if (!apiKey && !address.loopback) return { ok: false, error: `${target.name} 还没填 API Key` }
+      const evidence = { scope: catalogScope(target, apiKey), nonChat: new Set() }
+      // 新刷新开始时清除旧证据，较早的并发返回不能覆盖较新的结果。
+      catalogEvidence.set(target.id, evidence)
+      const result = await llm.listModels({ baseUrl: target.baseUrl, apiKey })
+      if (result.ok) {
+        for (const [id, item] of Object.entries(result.metadata ?? {})) {
+          if (isNonChatModel(item.kind)) evidence.nonChat.add(id)
+        }
+        log.info(`拉取模型清单：${target.id} 得到 ${result.models.length} 个`)
+      }
       return result
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    } catch {
+      return { ok: false, error: '无法读取模型清单，请检查接口地址和网络连接' }
     }
   })
 
@@ -91,33 +118,48 @@ function register({ ipcMain }) {
    * ── 实测一个模型会什么（能力探测，2026-10-06）──
    *
    * 和 `provider:ping` 的区别：ping 只问「网通不通」，这个问「**实际**会什么」
-   * （工具调用 / 图片 / 流式 / usage / 名字在不在清单里）。
+   * （工具调用 / 图片 / 流式 / usage）。
    *
    * 只回**实测**结果，不掺「声明与预设」—— 声明在 `config.capabilities` 里，
    * 界面自己两边都拿得到，让它们并排显示、不一致时指出矛盾才是这个功能的用处。
    */
   ipcMain.handle('provider:probe', async (_event, payload) => {
     const { probeModel } = require('../core/model-probe.cjs')
-    const all = config.get().providers
-    const target = payload?.providerId
-      ? all.find((p) => p.id === payload.providerId)
-      : config.activeProvider()
-    if (!target) return { ok: false, error: '没有可用的供应商' }
-    if (!config.hasKey(target)) return { ok: false, error: '这个供应商还没填 API Key' }
+    const providerId = typeof payload?.providerId === 'string' ? payload.providerId : ''
+    const model = typeof payload?.model === 'string' ? payload.model : ''
+    const fail = (error) => ({ ok: false, providerId, model, at: Date.now(), results: {}, notes: {}, error })
+    const target = config.get().providers.find((p) => p.id === providerId)
+    if (!target || target.enabled === false) return fail('服务商已停用或不存在')
+    const address = inspectAddress(target.baseUrl)
+    if (address.hasCredentials) return fail('接口地址不能包含用户名或密码')
+    if (!canHttp(target, (provider) => address.loopback || config.hasKey(provider))) {
+      return fail('能力检测需要可用的 HTTP 接口地址和 API Key')
+    }
+    if (!model || !target.models.includes(model)) return fail('这个模型已不在此服务商的列表中')
+    if (probing.has(providerId)) return fail('这个服务商已有正在检测的模型')
 
-    const model = String(payload?.model ?? target.models[0] ?? config.get().assistant.model)
-    if (!model) return { ok: false, error: '没说要测哪个模型' }
-
+    probing.add(providerId)
     try {
-      const result = await probeModel({
-        provider: target,
-        model,
-        apiKey: config.providerKey(target),
+      const apiKey = config.providerKey(target)
+      if (!apiKey && !address.loopback) return fail('能力检测需要可用的 HTTP 接口地址和 API Key')
+      const evidence = catalogEvidence.get(providerId)
+      if (evidence?.nonChat.has(model) && evidence.scope === catalogScope(target, apiKey)) {
+        return fail('模型清单标明这是非聊天模型，已跳过聊天能力检测')
+      }
+      const result = await probeModel({ provider: target, model, apiKey })
+      const details = ['tool_call', 'vision', 'streaming'].map((dim) => {
+        const value = result.results[dim]
+        const label = value === true ? '支持' : value === false ? '不支持' : '未确认'
+        const note = value !== true ? result.notes[dim] : ''
+        return `${dim}=${label}${note ? `（${note}）` : ''}`
       })
-      log.info(`能力探测：${target.id} / ${model} → ${result.ok ? '完成' : '未完成'}`)
+      if (result.error) details.push(result.error)
+      log.info(redact(`能力探测：${target.id} / ${model} → ${result.ok ? '完成' : '未完成'} | ${details.join('；')}`))
       return result
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return fail(redact(error instanceof Error ? error.message : String(error)))
+    } finally {
+      probing.delete(providerId)
     }
   })
 }

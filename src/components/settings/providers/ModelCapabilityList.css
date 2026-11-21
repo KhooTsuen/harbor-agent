@@ -1,0 +1,95 @@
+.model-capability-list {
+  container: model-capability / inline-size;
+}
+
+.model-capability-list button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.model-capability-head,
+.model-capability-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.35fr) 3.25rem;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.5rem;
+}
+
+.model-capability-cells {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr);
+  align-items: center;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.model-capability-cell-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.model-capability-summary,
+.model-capability-break,
+.model-capability-comparison {
+  overflow-wrap: anywhere;
+}
+
+.model-capability-comparison th,
+.model-capability-comparison td {
+  padding: 0.25rem 0.375rem 0.25rem 0;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.model-capability-comparison th {
+  font-weight: 500;
+}
+
+.model-capability-comparison th:first-child {
+  width: 23%;
+}
+
+.model-capability-editor {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: 0.375rem;
+}
+
+@container model-capability (max-width: 34rem) {
+  .model-capability-head {
+    display: none;
+  }
+
+  .model-capability-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .model-capability-row .model-capability-cells {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    align-items: start;
+  }
+
+  .model-capability-action {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .model-capability-cell-label {
+    position: static;
+    display: block;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+  }
+}

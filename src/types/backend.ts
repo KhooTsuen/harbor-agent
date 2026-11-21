@@ -32,30 +32,15 @@ import type { WorkspaceBridge } from './workspace'
 import type { BrowserBridge } from './browser'
 import type { ExtBridge } from './ext'
 import type { IoBridge } from './backend-io'
+import type { ModelProbeResult } from '@/lib/schemas'
+import type { ProviderModelListResult } from '@/lib/providerModelMetadata'
+export type { ProviderModelMetadata } from '@/lib/providerModelMetadata'
 export * from './models'
+export type { ModelProbeResult } from '@/lib/schemas'
 /* 浏览器工具的桥在 browser.ts，这里转出去：老引用路径还是 '@/types/backend' */
 export * from './browser'
 export * from './ext'
 /* SafetyBridge 已带上 ProfileBridge，这里不重复列；ErrorsBridge = 右栏「错误」标签 */
-
-/**
- * 能力探测的**实测**结果（内核 `model-probe.cjs`）。
- *
- * `results` 里每项是 `true` / `false` / `null`：**`null` = 没测出来，不等于不支持**。
- * 界面上这两者画得不一样 —— 把未知画成不支持等于替用户猜了。
- */
-export interface ModelProbeResult {
-  ok: boolean
-  at: number
-  providerId: string
-  model: string
-  results: Partial<
-    Record<'connection' | 'streaming' | 'tool_call' | 'vision' | 'usage' | 'listed', boolean | null>
-  >
-  /** 为什么这么判（人话，给用户看的那句） */
-  notes: Record<string, string>
-  error?: string
-}
 
 export interface ProviderConnectionResult {
   ok: boolean
@@ -84,7 +69,7 @@ export interface WorkbenchBridge
   patchConfig: (partial: Record<string, unknown>) => Promise<{ ok: boolean; config: AppConfig }>
   resetConfig: () => Promise<{ ok: boolean; config: AppConfig }>
   pingProvider: (providerId?: string) => Promise<ProviderConnectionResult>
-  listModels: (providerId?: string) => Promise<{ ok: boolean; models?: string[]; error?: string }>
+  listModels: (providerId?: string) => Promise<ProviderModelListResult>
   /*
    * 账户余额（DeepSeek 专有）。**只由用户点击触发** —— 主进程不缓存、不轮询。
    * 余额一律是**字符串**（官方 schema 如此），界面自己格式化，别在这里转数字。

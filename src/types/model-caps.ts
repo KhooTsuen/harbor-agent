@@ -50,6 +50,14 @@ export interface ModelCapabilityInfo {
   preset: string | null
   /** 那条预设的依据（写给人看的） */
   presetNote: string
+  /** 矩阵派生的官方 API 规格，仅供展示。实际能力继续读取 caps。 */
+  readonly officialReference?: {
+    readonly context_window: number
+    readonly max_input: number
+    readonly max_output: number
+    readonly vision: boolean
+    readonly docsUrl: string
+  }
 }
 
 /** 主进程算好的能力矩阵，跟着 config:get 一起下发（只读） */

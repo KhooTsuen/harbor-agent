@@ -1,198 +1,244 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
+import { ChevronDown, ChevronRight, FlaskConical, Search } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Field } from '@/components/ui/Field'
+import { isNonChatModel } from '@/lib/providerModelMetadata'
 import { useConfigStore } from '@/stores/useConfigStore'
 import type {
-  CapabilityDim,
   ModelCapabilities,
-  ModelCapabilityInfo,
   ModelProbeResult,
+  ProviderConfig,
+  ProviderModelMetadata,
 } from '@/types/backend'
-import { PROBE_DIMS, probeConflicts, probeLabel, probeProviderModel } from '@/lib/providerProbeApi'
-import { cn } from '@/lib/utils'
-import { STATUS_CLASS } from '@/lib/statusLanguage'
+import { CapabilitySaveFeedback, ModelCapabilityRow } from './ModelCapabilityRow'
+import { SUMMARY_DIMS, summaryCapability, type CapabilityRowData } from './modelCapabilityDisplay'
+import './ModelCapabilityList.css'
 
-/* ══════════════════════════════════════════════════════════════
-   供应商卡片里的「每个模型会什么」
-
-   紧凑：一个模型一行，只写**有用**的几项。
-   三条规矩：
-     · `false`（明确不支持）和 `null`（未知）**画得不一样** —— 前者写「不支持」，
-       后者写「未知」。把未知画成不支持等于我们替用户猜了。
-     · 「不支持」只标 tool_call / vision 两项 —— 这两个是**真会让调用失败**的，
-       其余的不支持只是「用不上」，铺出来只会变噪音。
-     · 顶部和底部都写明这是**声明**不是探测（那句话来自内核，不在这儿另写一句）。
-   ══════════════════════════════════════════════════════════════ */
-
-/** 值得显示的布尔维度（上下文容量单独显示） */
-const SHOW: CapabilityDim[] = [
-  'tool_call',
-  'vision',
-  'streaming',
-  'structured_output',
-  'reasoning',
-  'search',
-  'attachments',
-]
-
-/** 明确不支持时必须写出来的两项 */
-const MUST_FLAG: CapabilityDim[] = ['tool_call', 'vision']
-
-/** 65536 → 66K、1048576 → 1.0M（界面上的约数，精确值在 tooltip 里） */
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  return `${Math.round(n / 1000)}K`
+export interface ModelCapabilityTesting {
+  probes: ReadonlyMap<string, ModelProbeResult>
+  stale: ReadonlySet<string>
+  metadata?: ReadonlyMap<string, ProviderModelMetadata>
+  progress?: { total: number; completed: number; current?: string; stopping: boolean }
+  message?: string
+  canTest: boolean
+  start: (models: readonly string[], mode?: 'pending' | 'all') => void
+  stop: () => void
 }
 
 export interface ModelCapabilityListProps {
-  models: readonly string[]
-  /** 这个供应商的 id —— 点「实测」时得告诉内核测哪一家 */
-  providerId: string
+  provider: ProviderConfig
+  testing?: ModelCapabilityTesting
+  save?: (model: string, patch: Partial<ModelCapabilities>) => Promise<boolean>
 }
 
-export function ModelCapabilityList({ models, providerId }: ModelCapabilityListProps) {
-  const matrix = useConfigStore((s) => s.config?.capabilities)
-  /*
-   * 实测结果按模型存。**不自动测** —— 那要发真请求（花 token），
-   * 得用户点一下才知道自己想花这个钱。
-   */
-  const [probes, setProbes] = useState<Record<string, ModelProbeResult>>({})
-  const [busy, setBusy] = useState('')
+const FILTERS = [
+  { key: 'all', label: '全部' },
+  { key: 'pending', label: '待确认' },
+] as const
 
-  async function measure(model: string): Promise<void> {
-    setBusy(model)
-    const result = await probeProviderModel(providerId, model)
-    setBusy('')
-    setProbes((prev) => ({ ...prev, [model]: result }))
-  }
-
-  if (!matrix || models.length === 0) return null
-
+function isPending(row: CapabilityRowData): boolean {
   return (
-    <div className="mt-2 border-t border-line-hairline pt-2">
-      <p className="mb-1 flex items-center gap-1 text-2xs text-fg-tertiary">
-        模型能力
-        <span className={cn('font-medium', STATUS_CLASS.warning.text)}>（声明，不是实测）</span>
-      </p>
-      <div className="flex flex-col gap-1">
-        {models.map((model) => (
-          <ModelRow
-            key={model}
-            model={model}
-            info={matrix.models[model]}
-            labels={matrix.labels}
-            probe={probes[model]}
-            busy={busy === model}
-            onMeasure={() => void measure(model)}
-          />
-        ))}
-      </div>
-      <p className="mt-1.5 text-dense leading-relaxed text-fg-tertiary/80" title={matrix.note}>
-        {matrix.note}
-      </p>
-      <p className="text-dense leading-relaxed text-fg-tertiary/80">
-        预设不对？在 data/config.json 里给这个模型加 modelCapabilities 就能覆盖（手填优先于预设）
-      </p>
-    </div>
+    !isNonChatModel(row.metadata) &&
+    (['tool_call', 'vision'] as const).some(
+      (dim) => typeof summaryCapability(row, dim).value !== 'boolean',
+    )
   )
 }
 
-function ModelRow({
-  model,
-  info,
-  labels,
-  probe,
-  busy,
-  onMeasure,
-}: {
-  model: string
-  info?: ModelCapabilityInfo
-  labels: Record<CapabilityDim, string>
-  /** 实测结果（没点过就是 undefined） */
-  probe?: ModelProbeResult
-  busy?: boolean
-  onMeasure?: () => void
-}) {
-  const caps: ModelCapabilities | undefined = info?.caps
-  /* 声明与实测对不上的地方（只报工具调用 / 图片 —— 会真让调用失败的那两项） */
-  const conflicts = probeConflicts(caps, probe)
-  /* 矩阵是按 provider.models 算的，理论上一定有；没有就一个字都不说，别编 */
-  if (!caps) return null
+export function ModelCapabilityList({ provider, testing, save }: ModelCapabilityListProps) {
+  const declarations = useConfigStore((s) => s.config?.capabilities?.providers?.[provider.id])
+  const bodyId = useId()
+  const costId = useId()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all')
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState<{ model: string; ok: boolean }>()
+  const overrides = testing ? provider.modelCapabilities : undefined
+  const models = [...new Set(provider.models)]
+  const rows = models.map((model): CapabilityRowData => ({
+    model,
+    info: declarations && Object.hasOwn(declarations, model) ? declarations[model] : undefined,
+    probe: testing?.probes.get(model),
+    metadata: testing?.metadata?.get(model),
+    overrides: overrides && Object.hasOwn(overrides, model) ? overrides[model] : undefined,
+    stale: testing?.stale.has(model) ?? false,
+  }))
+  const pending = rows.filter(isPending).length
+  const keyword = query.trim().toLowerCase()
+  const visible = rows.filter(
+    (row) => row.model.toLowerCase().includes(keyword) && (filter === 'all' || isPending(row)),
+  )
+  const progress = testing?.progress
+  const canStart = testing?.canTest === true && !progress && models.length > 0
+  const showFeedbackInRow = open && visible.some(({ model }) => model === feedback?.model)
 
-  const known = Object.values(caps).some((value) => value !== null)
-  const handFilled = Object.values(info?.source ?? {}).some((from) => from === 'override')
+  async function saveModel(model: string, patch: Partial<ModelCapabilities>): Promise<boolean> {
+    if (!save) return false
+    setSaving(true)
+    setFeedback(undefined)
+    try {
+      const ok = await save(model, patch)
+      setFeedback({ model, ok })
+      return ok
+    } catch {
+      setFeedback({ model, ok: false })
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-      <span className="font-mono text-2xs text-fg-secondary" title={info?.presetNote || model}>
-        {model}
-      </span>
+    <div className="model-capability-list mt-2 min-w-0 border-t border-line-hairline pt-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen((value) => !value)}
+          className="flex min-w-0 items-center gap-1.5 rounded-sm text-left text-2xs text-fg-secondary hover:text-fg-primary"
+        >
+          {open ? (
+            <ChevronDown size={12} aria-hidden="true" className="shrink-0" />
+          ) : (
+            <ChevronRight size={12} aria-hidden="true" className="shrink-0" />
+          )}
+          <span className="model-capability-summary">
+            <span className="font-medium text-fg-primary">模型能力</span> · {models.length} 个模型 ·{' '}
+            {pending} 个待确认
+          </span>
+        </button>
+        {testing ? (
+          <Button
+            size="sm"
+            className="shrink-0"
+            aria-describedby={costId}
+            disabled={!canStart}
+            icon={<FlaskConical size={12} aria-hidden="true" />}
+            onClick={() => testing.start(models, 'pending')}
+          >
+            一键测试
+          </Button>
+        ) : null}
+      </div>
 
-      {/* 实测：点一下才知道它到底会什么（不自动发请求 —— 那要花 token） */}
-      <button
-        type="button"
-        onClick={onMeasure}
-        disabled={busy}
-        className="text-2xs text-fg-tertiary underline decoration-dotted hover:text-fg-secondary disabled:opacity-50"
-        title="发几个最小请求实测这个模型会什么（只影响提示，不会改你的配置）"
-      >
-        {busy ? '实测中…' : '实测'}
-      </button>
-
-      {probe
-        ? PROBE_DIMS.map((dim) => {
-            const value = probe.results[dim]
-            if (value === undefined) return null
-            return (
-              <span
-                key={dim}
-                className={cn('text-2xs', value ? 'text-fg-tertiary' : 'text-fg-secondary')}
-                title={probe.notes[dim] ?? ''}
-              >
-                实测{value ? '✓' : '✗'}
-                {probeLabel(dim)}
-              </span>
-            )
-          })
-        : null}
-
-      {probe && !probe.ok && probe.error ? (
-        <span className={cn('w-full text-2xs', STATUS_CLASS.warning.text)}>⚠ {probe.error}</span>
+      {testing ? (
+        <p id={costId} className="mt-1 text-2xs text-fg-secondary">
+          实测会向服务商发送请求，可能计费。批量测试会跳过明确的非聊天模型，一键测试也会跳过已有完整实测结论的模型。
+        </p>
       ) : null}
-
-      {conflicts.map((line) => (
-        <span key={line} className={cn('w-full text-2xs', STATUS_CLASS.warning.text)}>
-          ⚠ {line}
-        </span>
-      ))}
-
-      {known ? (
-        SHOW.map((dim) => {
-          const value = caps[dim]
-          if (value === true) {
-            return (
-              <span key={dim} className="text-2xs text-fg-tertiary">
-                ✓{labels[dim]}
-              </span>
-            )
-          }
-          if (value === false && MUST_FLAG.includes(dim)) {
-            return (
-              <span key={dim} className={cn('text-2xs', STATUS_CLASS.warning.text)}>
-                ✗{labels[dim]}（不支持）
-              </span>
-            )
-          }
-          return null
-        })
-      ) : (
-        <span className="text-2xs text-fg-tertiary/80">能力未知 —— 没有这个模型的预设</span>
-      )}
-
-      {caps.context_window !== null ? (
-        <span className="text-2xs text-fg-tertiary" title={`${caps.context_window} tokens`}>
-          上下文约 {formatTokens(caps.context_window)}
-        </span>
+      {testing && progress ? (
+        <div className="mt-1.5 flex items-center gap-2">
+          <p
+            role="status"
+            className="model-capability-break min-w-0 flex-1 text-2xs text-fg-secondary"
+          >
+            {progress.stopping ? '停止中' : '实测中'} · 已完成 {progress.completed}/{progress.total}
+            {progress.current ? ` · 当前 ${progress.current}` : ''}
+            {progress.stopping ? ' · 正在等待当前模型请求结束' : ''}
+          </p>
+          <Button
+            size="sm"
+            className="shrink-0"
+            onClick={testing.stop}
+            disabled={progress.stopping}
+          >
+            停止
+          </Button>
+        </div>
       ) : null}
-      {handFilled ? <span className="text-2xs text-fg-tertiary">· 有手填</span> : null}
+      {testing?.message ? (
+        <p role="status" className="model-capability-break mt-1 text-2xs text-fg-secondary">
+          {testing.message}
+        </p>
+      ) : null}
+      {feedback && !showFeedbackInRow ? <CapabilitySaveFeedback {...feedback} /> : null}
+
+      <div id={bodyId} hidden={!open}>
+        {open ? (
+          <div className="mt-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Field
+                type="search"
+                aria-label="搜索模型名"
+                placeholder="搜索模型名"
+                value={query}
+                onChange={setQuery}
+                className="min-w-0 flex-1 basis-36"
+                leading={<Search size={13} aria-hidden="true" />}
+                spellCheck={false}
+              />
+              <div role="group" aria-label="能力筛选" className="flex gap-0.5 whitespace-nowrap">
+                {FILTERS.map(({ key, label }) => (
+                  <Button
+                    key={key}
+                    size="sm"
+                    variant={filter === key ? 'secondary' : 'ghost'}
+                    aria-pressed={filter === key}
+                    onClick={() => setFilter(key)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              {testing ? (
+                <Button
+                  size="sm"
+                  className="whitespace-nowrap"
+                  disabled={!canStart}
+                  aria-describedby={costId}
+                  onClick={() => testing.start(models, 'all')}
+                >
+                  重测全部
+                </Button>
+              ) : null}
+            </div>
+
+            {visible.length > 0 ? (
+              <div className="overflow-hidden rounded border border-line-hairline">
+                <div
+                  className="model-capability-head bg-bg-subtle text-2xs text-fg-secondary"
+                  aria-hidden="true"
+                >
+                  <span>模型</span>
+                  <div className="model-capability-cells">
+                    {SUMMARY_DIMS.map(({ dim, label }) => (
+                      <span key={dim}>{label}</span>
+                    ))}
+                  </div>
+                  <span>{testing ? '操作' : ''}</span>
+                </div>
+                <ul aria-label="模型能力列表" className="divide-y divide-line-hairline">
+                  {visible.map((row) => (
+                    <ModelCapabilityRow
+                      key={row.model}
+                      row={row}
+                      test={
+                        testing
+                          ? {
+                              running: progress?.current === row.model,
+                              disabled: !canStart,
+                              costId,
+                              retry: () => testing.start([row.model], 'all'),
+                            }
+                          : undefined
+                      }
+                      save={testing && save ? (patch) => saveModel(row.model, patch) : undefined}
+                      saving={saving}
+                      feedback={feedback?.model === row.model ? feedback.ok : undefined}
+                    />
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <p className="rounded border border-line-hairline px-2 py-2 text-2xs text-fg-secondary">
+                {models.length === 0 ? '暂无模型' : keyword ? '没有匹配的模型' : '没有待确认的模型'}
+              </p>
+            )}
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 }

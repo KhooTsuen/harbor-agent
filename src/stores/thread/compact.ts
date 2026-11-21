@@ -89,8 +89,9 @@ export function resolveLimit(maxTokens: number, modelWindow?: number | null): nu
 export function modelWindowOf(
   matrix: ProviderCapabilityMatrix | undefined,
   model: string,
+  providerId?: string,
 ): number | null {
-  const caps = infoOf(matrix, model)?.caps?.context_window
+  const caps = infoOf(matrix, model, providerId)?.caps?.context_window
   return typeof caps === 'number' && caps > 0 ? caps : null
 }
 

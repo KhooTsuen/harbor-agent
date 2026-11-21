@@ -12,6 +12,7 @@ const { buildChatBody, buildUrl } = require('./llm-body.cjs')
 const task = require('./image-task.cjs')
 const http = require('./http.cjs')
 const redact = require('./redact.cjs')
+const { parseModelCatalog } = require('./model-list-metadata.cjs')
 
 /**
  * 测连接 / 拉模型清单 / 提交生图都不是流式请求，给个上限。
@@ -64,34 +65,26 @@ async function listModels({ baseUrl, apiKey, signal }) {
   const headers = {}
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
 
-  const response = await http.fetch(url, { headers, signal: withTimeout(signal) })
+  const readSignal = withTimeout(signal)
+  const response = await http.fetch(url, { headers, signal: readSignal, redirect: apiKey ? 'follow' : 'error' })
   if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    return { ok: false, error: `HTTP ${response.status}：${detail.slice(0, 200)}` }
+    await response.body?.cancel().catch(() => {})
+    return { ok: /** @type {const} */ (false), error: `拉取模型清单失败（HTTP ${response.status}）` }
   }
 
-  const data = await response.json().catch(() => null)
-  const models = parseModelList(data)
-  if (models.length === 0) return { ok: false, error: '服务返回的模型列表是空的' }
+  const { text, truncated } = await http.readTextLimited(response, { maxBytes: 4 * 1024 * 1024, signal: readSignal })
+  if (truncated) return { ok: /** @type {const} */ (false), error: '模型清单响应超过读取上限' }
+  let data
+  try { data = JSON.parse(text) } catch { data = null }
+  const catalog = parseModelCatalog(data)
+  if (catalog.models.length === 0) return { ok: /** @type {const} */ (false), error: '服务返回的模型列表是空的' }
 
-  return { ok: true, models }
+  return { ok: /** @type {const} */ (true), ...catalog }
 }
 
-/**
- * 把 /models 的响应解析成模型名数组。
- *
- * 各家格式不完全一样：
- *   · OpenAI 标准：{ data: [{ id: 'gpt-4o' }] }
- *   · 少数中转站：直接给数组，元素是对象或裸字符串
- * 顺手去重 + 排序（中转站经常重复列，排一下找起来也方便）。
- */
+/** 保留只需要 ID 的调用方契约。 */
 function parseModelList(data) {
-  const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : []
-  const ids = raw
-    .map((item) => (typeof item === 'string' ? item : item?.id))
-    .filter((id) => typeof id === 'string' && id.trim())
-    .map((id) => id.trim())
-  return [...new Set(ids)].sort((a, b) => a.localeCompare(b))
+  return parseModelCatalog(data).models
 }
 
 /* ══════════════════════════════════════════════════════════════

@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, Loader2, Plug, RefreshCw, Trash2 } from 'lucide-react'
 import type { ProviderConfig } from '@/types/backend'
 import { useConfigStore } from '@/stores/useConfigStore'
-import { listProviderModels } from '@/lib/providerApi'
+import { useConfigSaveStatus } from '@/stores/configSaveStatus'
+import {
+  canProbeProvider,
+  modelProbeView,
+  probeScopeOf,
+  useModelProbeStore,
+} from '@/stores/useModelProbeStore'
+import { patchModelCapabilities } from '@/lib/modelCapabilityOverrides'
 import { Button } from '@/components/ui/Button'
 import { Field } from '@/components/ui/Field'
 import { AdvancedPanel } from './AdvancedPanel'
@@ -30,8 +37,12 @@ export function ProviderCard({ provider }: ProviderCardProps) {
   const [keyDraft, setKeyDraft] = useState(provider.apiKey)
   const [modelsDraft, setModelsDraft] = useState(provider.models.join(', '))
   const [testing, setTesting] = useState(false)
-  const [fetching, setFetching] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [pullResult, setPullResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const probeState = useModelProbeStore((s) => s.providers.get(provider.id))
+  const probeView = modelProbeView(provider, probeState)
+  const savingConfig = useConfigSaveStatus((s) => s.pending > 0)
+  const canProbe = canProbeProvider(provider) && !savingConfig
   const fingerprint = JSON.stringify([
     provider.baseUrl,
     provider.chatPath,
@@ -67,32 +78,11 @@ export function ProviderCard({ provider }: ProviderCardProps) {
     )
   }
 
-  /** 从这家供应商的 /models 接口拉清单，合并进模型列表 */
+  /** 拉取并保存新清单后，把本次读到的模型交给能力检测队列。 */
   async function fetchModels(): Promise<void> {
-    if (!provider.baseUrl) {
-      setResult({ ok: false, text: '先填接口地址' })
-      return
-    }
-    if (!keyDraft) {
-      setResult({ ok: false, text: '先填 API Key' })
-      return
-    }
-
-    setFetching(true)
-    setResult(null)
-    const res = await listProviderModels(provider.id)
-    setFetching(false)
-
-    if (!res.ok || !res.models) {
-      setResult({ ok: false, text: res.error ?? '拉取失败' })
-      return
-    }
-
-    /* 合并：用户手打的名字留着 */
-    const merged = [...new Set([...provider.models, ...res.models])]
-    setModelsDraft(merged.join(', '))
-    await update(provider.id, { models: merged })
-    setResult({ ok: true, text: `拉到 ${res.models.length} 个模型` })
+    setPullResult(null)
+    const pulled = await useModelProbeStore.getState().pull(provider.id)
+    setPullResult({ ok: pulled.ok, text: pulled.ok ? `拉到 ${pulled.count} 个模型` : pulled.error })
   }
 
   return (
@@ -162,25 +152,27 @@ export function ProviderCard({ provider }: ProviderCardProps) {
               spellCheck={false}
             />
           </label>
-          <label className="block">
+          <div className="min-w-0">
             <span className="mb-1 flex items-center gap-2 text-2xs text-fg-tertiary">
-              模型列表（逗号分隔）
+              <span>模型列表</span>
               <button
                 type="button"
                 onClick={() => void fetchModels()}
-                disabled={fetching}
-                title="从这个供应商的 /models 接口拉取"
-                className="ml-auto inline-flex items-center rounded-sm px-1.5 py-0.5 transition-colors hover:bg-bg-hover hover:text-fg-primary disabled:opacity-50"
+                disabled={!canProbe || probeView.pulling || Boolean(probeView.progress)}
+                title="拉取新列表，再为没有有效结果的模型发送检测请求，可能产生费用"
+                className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 transition-colors hover:bg-bg-hover hover:text-fg-primary disabled:opacity-50"
               >
-                {fetching ? (
+                {probeView.pulling ? (
                   <Loader2 size={11} className="animate-spin" />
                 ) : (
                   <RefreshCw size={11} />
                 )}
+                {probeView.pulling ? '拉取中…' : '拉取并检测'}
               </button>
             </span>
             <Field
               value={modelsDraft}
+              aria-label="模型列表（逗号分隔）"
               onChange={(v) => {
                 setModelsDraft(v)
                 void update(provider.id, {
@@ -193,11 +185,38 @@ export function ProviderCard({ provider }: ProviderCardProps) {
               placeholder="deepseek-chat, deepseek-reasoner"
               spellCheck={false}
             />
-          </label>
+          </div>
         </div>
+        {pullResult ? (
+          <p
+            role="status"
+            className="text-2xs"
+            style={{ color: colorOf(statusOfTool(pullResult.ok)) }}
+          >
+            {pullResult.text}
+          </p>
+        ) : null}
 
-        {/* 每个模型会什么（据预设与手填 —— 声明，不是实测） */}
-        <ModelCapabilityList models={provider.models} providerId={provider.id} />
+        <ModelCapabilityList
+          provider={provider}
+          testing={{
+            ...probeView,
+            canTest: canProbe && !probeView.pulling,
+            start: (models, mode) => {
+              void useModelProbeStore.getState().start(provider.id, models, mode)
+            },
+            stop: () => useModelProbeStore.getState().stop(provider.id),
+          }}
+          save={(model, patch) =>
+            update(provider.id, (current) =>
+              probeScopeOf(current) === probeScopeOf(provider) &&
+              useModelProbeStore.getState().providers.get(provider.id)?.revision ===
+                probeState?.revision
+                ? patchModelCapabilities(current, model, patch)
+                : undefined,
+            )
+          }
+        />
       </div>
 
       <div className="mt-3 flex items-center gap-2">

@@ -1,141 +1,298 @@
+import { mock } from 'node:test'
+import { crc32, inflateSync } from 'node:zlib'
 import { check, group } from '../harness.mjs'
 import { join, require, ROOT } from '../env.mjs'
 
-/* ══════════════════════════════════════════════════════════════
-   能力探测（model-probe.cjs）
+const { probeModel } = require(join(ROOT, 'electron/core/model-probe.cjs'))
+const { buildChatBody } = require(join(ROOT, 'electron/core/llm-body.cjs'))
+const PROVIDER = { id: 'p1', baseUrl: 'https://example.test/v1/', chatPath: 'chat/completions' }
+const KEY = 'fixture key with special characters <&>'
+const delta = (value) => ({ choices: [{ index: 0, delta: { content: value } }] })
+const toolDelta = (value) => ({ choices: [{ index: 0, delta: { tool_calls: [value] } }] })
+const message = (value) => ({ choices: [{ index: 0, message: value }] })
+const sseText = (frames) => `${frames.map((frame) => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('')}data: [DONE]\r\n\r\n`
+const sse = (...frames) => new Response(sseText(frames))
+const json = (frame, status = 200) => Response.json(frame, { status })
+const fail = (status, text) => new Response(text, { status })
+const ping = () => sse(delta('OK'), { choices: [], usage: { total_tokens: 3 } })
+const never = () => new Promise(() => {})
 
-   这一组**不联网**：探测函数支持注入假 fetch，所以「好模型 / 只有文本的模型 /
-   名字打错 / 流里报错 / 网络直接挂」这五种现场都能在这儿造出来。
-   （就为了这个才把 fetchImpl 做成参数 —— 否则这些分支只能靠真机试。）
+function fixture(respond, input = {}) {
+  const calls = []
+  const pending = probeModel({
+    provider: PROVIDER,
+    model: 'm1',
+    apiKey: KEY,
+    ...input,
+    fetchImpl(url, options) {
+      const body = JSON.parse(options.body)
+      const call = { url, ...options, body }
+      calls.push(call)
+      return respond(call, calls.length)
+    },
+  })
+  return { calls, pending }
+}
 
-   钉住的重点是**四条硬口径里最容易被人改坏的那条**：
-   探测失败或未知时必须是「未知（null）」而不是「不支持（false）」——
-   把未知画成不支持等于替用户猜了。
-   ══════════════════════════════════════════════════════════════ */
-
-const probe = require(join(ROOT, 'electron/core/model-probe.cjs'))
-
-/** 造一段 SSE */
-const sse = (payloads) => `${payloads.map((p) => `data: ${JSON.stringify(p)}\n\n`).join('')}data: [DONE]\n`
-const delta = (text) => ({ choices: [{ delta: { content: text } }] })
-
-/**
- * 假 fetch：按请求体判断「这是在探什么」，按场景决定回什么。
- * 返回值形状要跟 `Response` 对得上（探测只用 text() / json() / ok / status）。
- */
-function fakeFetch({ listed = [], rejectTools = false, rejectVision = false, carryError = false } = {}) {
-  return async (url, options = {}) => {
-    if (String(url).endsWith('/models')) {
-      return { ok: true, status: 200, json: async () => ({ data: listed.map((id) => ({ id })) }) }
+function readVisionPixels(parts) {
+  const image = parts.find((part) => part.type === 'image_url').image_url.url
+  if (!image.startsWith('data:image/png;base64,')) throw new Error('缺少合成 PNG')
+  const png = Buffer.from(image.split(',')[1], 'base64')
+  if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('PNG 签名无效')
+  const idat = []
+  let width = 0
+  let height = 0
+  let ended = false
+  for (let i = 8; i < png.length;) {
+    const size = png.readUInt32BE(i)
+    const type = png.toString('ascii', i + 4, i + 8)
+    const end = i + 8 + size
+    const data = png.subarray(i + 8, end)
+    if (crc32(png.subarray(i + 4, end)) !== png.readUInt32BE(end)) throw new Error('PNG CRC 无效')
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      if (data[8] !== 8 || data[9] !== 2 || data[12] !== 0) throw new Error('PNG 应为非交错 RGB8')
     }
-    const body = JSON.parse(String(options.body ?? '{}'))
-    if (carryError) {
-      return { ok: true, status: 200, text: async () => sse([{ error: { message: 'Insufficient credits' } }]) }
+    if (type === 'IDAT') idat.push(data)
+    if (type === 'IEND') ended = true
+    i = end + 4
+  }
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = 1 + 3 * width
+  if (!ended || raw.length !== stride * height) throw new Error('PNG 像素长度无效')
+  const row = raw.subarray(Math.floor(height / 2) * stride, (Math.floor(height / 2) + 1) * stride)
+  if (row[0] !== 0) throw new Error('PNG 测试行未使用 filter 0')
+  let answer = ''
+  for (let x = 1; x < row.length; x += 3) {
+    const [r, g, b] = row.subarray(x, x + 3)
+    const letter = r && g && !b ? 'Y' : r && !g && !b ? 'R' : g && !r && !b ? 'G' : b && !r && !g ? 'B' : !(r || g || b) ? 'K' : ''
+    if (!letter) throw new Error('PNG 色条用了非预期颜色')
+    if (!answer.endsWith(letter)) answer += letter
+  }
+  return answer
+}
+
+function fragmentedToolReply(onCancel) {
+  const raw = ': keepalive\r\ndata: {"choices":\r\ndata: [{"delta":{}}]}\r\n\r\n'
+    + sseText([
+      toolDelta({ index: 0, id: 'ct', type: 'function', function: { name: 'probe_', arguments: '{"te' } }),
+      toolDelta({ index: 1, id: 'other', function: { name: 'other', arguments: '{"text":"ok"}' } }),
+      toolDelta({ index: 0, function: { name: 'echo', arguments: 'xt":"ok"}' } }),
+    ])
+  const bytes = Buffer.from(raw)
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 13) controller.enqueue(bytes.subarray(i, i + 13))
+    },
+    cancel: onCancel,
+  }))
+}
+
+async function positives() {
+  group('模型能力实测 / 请求构造与可核验证据')
+  const sensitive = 'fixture-private-dialog'
+  const privateImage = 'data:image/png;base64,fixturePrivateImage'
+  const realTool = { type: 'function', function: { name: 'fixture_real_tool' } }
+  const messages = [{ role: 'user', content: [
+    { type: 'text', text: sensitive }, { type: 'image_url', image_url: { url: privateImage } },
+  ] }]
+  const provider = {
+    ...PROVIDER,
+    streamUsage: true,
+    strictTools: true,
+    omitParams: ['messages', 'tools', 'max_completion_tokens'],
+    extraBody: { max_tokens: 99999, max_completion_tokens: 99999, stream: false, private: sensitive, messages, tools: [realTool] },
+  }
+  const normalInput = {
+    model: 'openai/o3-mini', messages, tools: [realTool], provider: { ...provider, omitParams: [] },
+  }
+  const normalBefore = JSON.stringify(buildChatBody(normalInput))
+  let decoded = ''
+  let canceled = false
+  const full = fixture(({ body }, n) => {
+    if (n === 2) return fragmentedToolReply(() => { canceled = true })
+    if (n === 3) {
+      decoded = readVisionPixels(body.messages[0].content)
+      return sse(delta(decoded.slice(0, 3)), delta(decoded.slice(3)))
     }
-    if (Array.isArray(body.tools) && body.tools.length > 0) {
-      if (rejectTools) return { ok: false, status: 400, text: async () => 'tools not supported' }
-      return {
-        ok: true,
-        status: 200,
-        text: async () => sse([{ choices: [{ delta: { tool_calls: [{ id: 'c1' }] } }] }]),
-      }
-    }
-    if (Array.isArray(body.messages?.[0]?.content)) {
-      if (rejectVision) return { ok: false, status: 400, text: async () => 'images not supported' }
-      return { ok: true, status: 200, text: async () => sse([delta('红色')]) }
-    }
-    return { ok: true, status: 200, text: async () => sse([delta('hi'), { usage: { total_tokens: 3 } }]) }
+    return ping()
+  }, { provider, model: normalInput.model, messages, tools: [realTool] })
+  const result = await full.pending
+  check('SSE 分片、工具参数和图片像素均核验成功', result.ok && JSON.stringify(result.results) === JSON.stringify({
+    connection: true, streaming: true, tool_call: true, vision: true, usage: true, listed: null,
+  }), JSON.stringify(result))
+  check('收到 DONE 后撤流，连接不关闭也能完成', canceled)
+  check('只发三个 POST，路径与生产构造口径一致', full.calls.length === 3 && full.calls.every((call) =>
+    call.method === 'POST' && call.url === 'https://example.test/v1/chat/completions' && call.redirect === 'manual'))
+  check('三项检测各有独立截止，只有读图请求提高输出额度',
+    new Set(full.calls.map(({ signal }) => signal)).size === 3 &&
+    full.calls.every(({ body, headers }, index) =>
+      body.model === normalInput.model && body.max_completion_tokens === (index === 2 ? 256 : 64) &&
+      body.max_tokens === undefined && body.stream === true && body.stream_options?.include_usage === true &&
+      headers.Authorization === `Bearer ${KEY}`))
+  check('仅工具阶段带合成工具，测试消息各由一条 user 消息组成', full.calls.every(({ body }, index) =>
+    body.messages.length === 1 && body.messages[0].role === 'user' && (index === 1
+      ? body.tools?.length === 1 && body.tools[0].function.name === 'probe_echo' && body.tool_choice === 'auto'
+      : body.tools === undefined)))
+  check('请求体只发送合成内容和图片，图片随机码仅在像素中', decoded.length === 6 && full.calls.every(({ body }) => {
+    const payload = JSON.stringify(body)
+    return [sensitive, privateImage, realTool.function.name].every((value) => !payload.includes(value)) && body.private === undefined
+  }) && !full.calls[2].body.messages[0].content[0].text.includes(decoded))
+  check('实测结果不改变同一个正常请求', [sensitive, privateImage, realTool.function.name].every((value) =>
+    normalBefore.includes(value)) && JSON.stringify(buildChatBody({
+    ...normalInput, provider: { ...normalInput.provider, modelProbeResult: result },
+  })) === normalBefore && JSON.stringify(buildChatBody(normalInput)) === normalBefore)
+
+  for (const settings of [{ streamUsage: false }, { omitParams: ['stream_options', 'max_tokens'] }]) {
+    const once = fixture(({ body }, n) => {
+      if (n === 2) return json(message({ tool_calls: [{ function: { name: 'probe_echo', arguments: { text: 'ok' } } }] }))
+      if (n === 3) return json(message({ content: readVisionPixels(body.messages[0].content).toLowerCase() }))
+      return json(message({ content: 'OK' }))
+    }, { provider: { ...PROVIDER, ...settings } })
+    const measured = await once.pending
+    check('兼容一次性 JSON 回复、工具和图片，未观察到的 SSE/usage 保持未知', measured.ok &&
+      measured.results.connection && measured.results.tool_call && measured.results.vision &&
+      measured.results.streaming === null && measured.results.usage === null)
+    check('流式用量可以省略，普通模型的 max_tokens 继续受限', once.calls.length === 3 &&
+      once.calls.every(({ body }, index) => body.stream_options === undefined && body.max_tokens === (index === 2 ? 256 : 64)))
   }
 }
 
-const PROVIDER = { id: 'p1', baseUrl: 'https://example.test/v1', chatPath: '/chat/completions' }
-const probeWith = (model, options) =>
-  probe.probeModel({ provider: PROVIDER, model, apiKey: 'k', fetchImpl: fakeFetch(options) })
+async function failures() {
+  group('模型能力实测 / 拒绝、未确认与故障')
+  const explicit = fixture((_, n) => n === 1 ? ping() : n === 2 ? fail(400, 'tools not supported')
+    : json({ error: { message: 'This model does not support image inputs.' } }, 422))
+  const rejected = await explicit.pending
+  check('明确拒绝工具和图片时才记录 false，并保留安全原因', rejected.ok && rejected.results.tool_call === false &&
+    rejected.results.vision === false && /400.*明确拒绝/.test(rejected.notes.tool_call) && /422.*明确拒绝/.test(rejected.notes.vision))
 
-/** 自检组的入口（清单里按 `run` 收） */
+  const reasons = [
+    [401, '认证', 2], [403, '权限', 2], [429, '限流', 2], [402, '额度', 2],
+    [408, '超时', 3], [503, '服务异常', 3], [400, '无法确认', 3], [404, '模型名', 3],
+  ]
+  for (const [status, hint, count] of reasons) {
+    const reply = fixture((_, n) => n === 1 ? ping() : n === 2
+      ? fail(status, status === 400 ? `bad argument: ${KEY}` : `tools not supported: ${KEY}`)
+      : fail(415, 'image_url is not supported; only HTTPS URLs are accepted'))
+    const measured = await reply.pending
+    check(`HTTP ${status} 保留未知、安全归因且控制请求次数`, measured.results.tool_call === null &&
+      measured.results.vision === null && measured.notes.tool_call.includes(hint) && reply.calls.length === count &&
+      !JSON.stringify(measured).includes(KEY) && (count === 2 ? !measured.ok && Boolean(measured.error) : measured.ok))
+  }
+
+  const wrapped = fixture((_, n) => n === 1 ? ping() : json({ error: { code: 429, message: 'tools not supported' } }, 400))
+  const throttled = await wrapped.pending
+  check('网关用 HTTP 400 包装限流时照样保持未知并停止后续请求', !throttled.ok && throttled.results.tool_call === null &&
+    throttled.error.includes('限流') && wrapped.calls.length === 2)
+  const imageMime = await fixture((_, n) => n === 1 ? ping() : n === 2 ? sse(delta('OK')) : fail(415, 'unsupported image/png')).pending
+  check('HTTP 415 明确拒绝 PNG 格式时，视觉维度依旧未确认', imageMime.results.vision === null && imageMime.notes.vision.includes('格式'))
+
+  const invalid = [
+    { id: 'only-id' },
+    { function: { name: 'different', arguments: '{"text":"ok"}' } },
+    { function: { name: 'probe_echo', arguments: '{"text":"no"}' } },
+    { function: { name: 'probe_echo', arguments: '{"text":"ok","extra":1}' } },
+    { function: { name: 'probe_echo', arguments: '{"text":"ok"' } },
+  ]
+  for (const tool of invalid) {
+    const reply = fixture((_, n) => n === 1 ? ping() : n === 2 ? sse(toolDelta(tool)) : sse(delta('I can see it.')))
+    const unverified = await reply.pending
+    check('工具事件不完整或参数不正确、图片回复无关，均保持未知', unverified.ok &&
+      unverified.results.tool_call === null && unverified.results.vision === null &&
+      Boolean(unverified.notes.tool_call) && Boolean(unverified.notes.vision))
+  }
+  const wrong = fixture(({ body }, n) => n === 1 ? ping() : n === 2 ? sse(delta('probe_echo({"text":"ok"})'))
+    : sse({ choices: [{ delta: { reasoning_content: readVisionPixels(body.messages[0].content), content: 'RRRRRR' } }] }))
+  const wronglyAnswered = await wrong.pending
+  check('正文写出函数文本或仅思考中出现正确色序都不足以证实', wronglyAnswered.results.tool_call === null && wronglyAnswered.results.vision === null)
+
+  const streamError = fixture(() => sse(delta('OK'), { error: { message: `Insufficient credits: ${KEY}` } }))
+  const broken = await streamError.pending
+  check('连通请求中途流错误即停止，原因可见且不回显 key', !broken.ok && streamError.calls.length === 1 &&
+    broken.error.includes('额度') && broken.notes.connection.includes('流中报错') && !JSON.stringify(broken).includes(KEY) &&
+    Object.values(broken.results).every((value) => value === null))
+
+  const partial = await fixture(({ body }, n) => n === 1 ? ping() : n === 2
+    ? new Response(`event: error\ndata: {"message":"tools not supported"}\n\n`)
+    : sse(delta(readVisionPixels(body.messages[0].content)), { choices: [{ finish_reason: 'error' }] })).pending
+  check('工具流错误和图片流错误都不能确认能力', partial.results.tool_call === null && partial.results.vision === null &&
+    partial.notes.tool_call.includes('流中报错') && partial.notes.vision.includes('流中报错'))
+
+  const malformed = await fixture(() => new Response('data: {broken json}\n\n')).pending
+  check('HTTP 200 的无效流返回可见原因，所有能力仍未知', !malformed.ok && Boolean(malformed.error) &&
+    Object.values(malformed.results).every((value) => value === null))
+  const noNetwork = fixture(() => { throw new Error(`fetch failed: ${KEY}`) })
+  const dead = await noNetwork.pending
+  check('网络异常可见，不回显密钥，也不会继续探测', !dead.ok && dead.error.includes('网络') &&
+    !JSON.stringify(dead).includes(KEY) && noNetwork.calls.length === 1)
+
+  const oversized = await fixture(() => new Response(`data: ${'x'.repeat(100 * 1024)}\n\n`)).pending
+  check('超大响应按字节截断，不能作为证据', !oversized.ok && oversized.error.includes('上限') && oversized.results.streaming === null)
+}
+
+async function deadlines() {
+  group('模型能力实测 / 单项截止与中断')
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const headersStuck = fixture(() => never())
+    mock.timers.tick(15_000)
+    const timedOut = await headersStuck.pending
+    check('等待响应头在连接时限内结束', !timedOut.ok && timedOut.error.includes('超时') &&
+      headersStuck.calls.length === 1 && headersStuck.calls[0].signal.aborted)
+
+    let streamCanceled = false
+    const slow = fixture(({ body }, n) => {
+      if (n === 1) return ping()
+      if (n === 2) return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.from('data: {"choices":[{"delta":{}}]}\n\n')) },
+        pull: never,
+        cancel() { streamCanceled = true },
+      }))
+      const answer = readVisionPixels(body.messages[0].content)
+      return new Promise((resolve) => setTimeout(() => resolve(sse(delta(answer))), 20_000))
+    })
+    await new Promise(setImmediate)
+    mock.timers.tick(15_000)
+    await new Promise(setImmediate)
+    mock.timers.tick(20_000)
+    const partial = await slow.pending
+    check('工具响应体超时撤流，随后读取耗时 20 秒的图像回执', partial.ok && streamCanceled &&
+      partial.results.streaming === true && partial.results.tool_call === null && partial.results.vision === true &&
+      partial.notes.tool_call.includes('超时') && slow.calls.length === 3, JSON.stringify(partial))
+
+    const visionStuck = fixture((_, n) => n === 3 ? never() : ping())
+    await new Promise(setImmediate)
+    mock.timers.tick(29_999)
+    check('读图可以等待到自己的时限', visionStuck.calls.length === 3 && !visionStuck.calls[2].signal.aborted)
+    mock.timers.tick(1)
+    const visionTimedOut = await visionStuck.pending
+    check('读图超时保留未确认并说明原因', visionTimedOut.results.vision === null &&
+      visionTimedOut.notes.vision.includes('30 秒') && visionStuck.calls[2].signal.aborted)
+  } finally {
+    mock.timers.reset()
+  }
+
+  const caller = new AbortController()
+  const interrupted = fixture(() => never(), { signal: caller.signal })
+  caller.abort(KEY)
+  const stopped = await interrupted.pending
+  const preAborted = fixture(() => never(), { signal: caller.signal })
+  const skipped = await preAborted.pending
+  check('调用方取消会立即返回固定错误，事先取消时零请求', !stopped.ok && stopped.error.includes('取消') &&
+    !JSON.stringify(stopped).includes(KEY) && interrupted.calls.length === 1 && !skipped.ok && preAborted.calls.length === 0)
+
+  const duringTool = new AbortController()
+  const twoStages = fixture((_, n) => n === 1 ? ping() : never(), { signal: duringTool.signal })
+  await new Promise(setImmediate)
+  duringTool.abort()
+  const cancelled = await twoStages.pending
+  check('工具探测被取消后不会再发图片请求', twoStages.calls.length === 2 &&
+    !cancelled.ok && cancelled.notes.tool_call.includes('取消') && cancelled.results.vision === null)
+}
+
 export async function run() {
-  group('能力探测 / 纯函数')
-
-  check('认 data: 行', probe.parseSse('data: {"a":1}').length === 1)
-  check(
-    '跳过 `:` 开头的保活注释（OpenRouter 会发）',
-    probe.parseSse(': OPENROUTER PROCESSING\ndata: {"a":1}').length === 1,
-  )
-  check('跳过 [DONE]', probe.parseSse('data: [DONE]').length === 0)
-  check('坏 JSON 不抛、当没有', probe.parseSse('data: {oops').length === 0)
-  check(
-    '取第一个有正文的 delta',
-    probe.firstDelta([{ choices: [{ delta: {} }] }, { choices: [{ delta: { content: 'hi' } }] }]) === 'hi',
-  )
-  check(
-    'reasoning_content 也算正文（思考型模型）',
-    probe.firstDelta([{ choices: [{ delta: { reasoning_content: '想' } }] }]) === '想',
-  )
-  check('认得出工具调用', probe.hasToolCall([{ choices: [{ delta: { tool_calls: [{ id: 'c' }] } }] }]) === true)
-  check('没有 tool_calls 就是 false', probe.hasToolCall([{ choices: [{ delta: { content: 'x' } }] }]) === false)
-  check('认得出 usage', probe.hasUsage([{ usage: { total_tokens: 3 } }]) === true)
-  check(
-    '★ 流里的 error 读得出来（就是「回答空白」那个坑的源头）',
-    probe.streamError([{ error: { message: 'Insufficient credits' } }]).includes('Insufficient'),
-  )
-  check(
-    'chatUrl 缺省走 OpenAI 兼容',
-    probe.chatUrl('https://a/v1', undefined) === 'https://a/v1/chat/completions',
-  )
-  check(
-    'chatUrl 去掉多余的斜杠',
-    probe.chatUrl('https://a/v1/', '/chat/completions') === 'https://a/v1/chat/completions',
-  )
-
-  group('能力探测 / 实测（注入假 fetch）')
-
-  const good = await probeWith('m1', { listed: ['m1'] })
-  check('好模型：整体 ok', good.ok === true, JSON.stringify(good.notes))
-  check('好模型：能回话', good.results.connection === true)
-  check('好模型：回的是 SSE', good.results.streaming === true)
-  check('好模型：认工具', good.results.tool_call === true)
-  check('好模型：收图片', good.results.vision === true)
-  check('好模型：回 usage', good.results.usage === true)
-  check('好模型：名字在清单里', good.results.listed === true)
-
-  const textOnly = await probeWith('m1', { listed: ['m1'], rejectTools: true, rejectVision: true })
-  check('★ 不认工具 → false（而不是未知）', textOnly.results.tool_call === false)
-  check('★ 不收图片 → false', textOnly.results.vision === false)
-  check('并且写清了为什么（HTTP 400 原话）', String(textOnly.notes.tool_call ?? '').includes('400'))
-  check('能回话仍然成立（只有那两维不支持）', textOnly.results.connection === true)
-
-  const typo = await probeWith('m-typo', { listed: ['m1', 'm2'] })
-  check('★ 名字打错 → listed=false 并说清', typo.results.listed === false)
-  check('提示里带上模型名', String(typo.notes.listed ?? '').includes('m-typo'))
-
-  const streamErr = await probeWith('m1', { listed: ['m1'], carryError: true })
-  check('★ 流里报错 → 探测整体失败（不带错继续往下探）', streamErr.ok === false)
-  check('把上游原话带出来', String(streamErr.notes.connection ?? '').includes('Insufficient credits'))
-  check(
-    '★ 失败时其它维度是 null（未知），不是 false（不支持）',
-    streamErr.results.tool_call === null && streamErr.results.vision === null,
-  )
-
-  const dead = await probe.probeModel({
-    provider: PROVIDER,
-    model: 'm1',
-    apiKey: 'k',
-    fetchImpl: async () => {
-      throw new Error('fetch failed')
-    },
-  })
-  check('★ 网络直接挂 → ok=false，且仍然不猜', dead.ok === false)
-  check('失败原因照抄底层错误', String(dead.notes.connection ?? '').includes('fetch failed'))
-  check('结果全是 null', Object.values(dead.results).every((value) => value === null))
-
-  /* 源码级守卫：探测**不许**参与请求体构造（只影响提示，不改请求形状） */
-  const { readFileSync } = require('node:fs')
-  const probeSrc = readFileSync(join(ROOT, 'electron/core/model-probe.cjs'), 'utf8')
-  /*
-   * ⚠️ 只认**调用**（带括号）：注释里写着「不参与 buildChatBody」是在解释口径，
-   *    不是违规 —— 第一版守卫就是被自己那句注释判红的（check-rules 里那条
-   *    「规范检查自己不会被自己的正则误伤」踩的是同一个坑）。
-   */
-  check('★ 探测不调 buildChatBody（只影响提示）', !/buildChatBody\s*\(/.test(probeSrc))
-  check('★ 探测不写用户配置（只记结果）', !/config\.(patch|set)\s*\(/.test(probeSrc))
+  await positives()
+  await failures()
+  await deadlines()
 }

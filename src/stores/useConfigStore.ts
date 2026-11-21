@@ -27,6 +27,9 @@ import { useAppStore } from '@/stores/useAppStore'
    浏览器预览没有桌面配置桥；完整配置功能只在 Electron 桌面版提供。
    ══════════════════════════════════════════════════════════════ */
 
+type ProviderPatch = Partial<ProviderConfig>
+type MakeProviderPatch = (provider: ProviderConfig) => ProviderPatch | undefined
+
 interface ConfigState {
   config: AppConfig | null
   /** 是否读过了（区分「还没读」和「读了但是空」） */
@@ -50,7 +53,7 @@ interface ConfigState {
   patchScene: (id: SceneId, patch: Partial<SceneConfig>) => Promise<boolean>
   patchImage: (patch: Partial<AppConfig['image']>) => Promise<boolean>
   patchDownloads: (patch: Partial<AppConfig['downloads']>) => Promise<boolean>
-  updateProvider: (id: string, patch: Partial<ProviderConfig>) => Promise<boolean>
+  updateProvider: (id: string, patch: ProviderPatch | MakeProviderPatch) => Promise<boolean>
   addProvider: () => Promise<void>
   /** 一键加「ChatGPT Codex CLI（实验性）」后端 —— 老用户的 providers 数组里没有它 */
   addCodexProvider: () => Promise<void>
@@ -85,16 +88,36 @@ export const useConfigStore = create<ConfigState>((set, get) => {
    * 「谁后到谁写进内存」就会把 B 的结果盖回成 A —— 界面显示 A，磁盘上是 B
    * （或者反过来，取决于谁后落盘）。这就是「快速连续修改后被较旧结果覆盖」。
    *
-   * 规则：只有**最后一次发起的**那次结果能写进内存；更早的结果照样返回它的
-   * 成功与否（调用方的提示要说真话），只是不许改 store。
+   * 规则：较旧的回包不能覆盖已经应用的更新回包。较新的请求还在等待时，
+   * 先接收已成功落盘的配置，让排队的供应商编辑能基于它继续合并。
    */
   let seq = 0
+  let appliedSeq = 0
+  function acceptConfig(mine: number, config: AppConfig) {
+    if (mine <= appliedSeq) return
+    appliedSeq = mine
+    set({ config })
+  }
   async function apply(patch: Record<string, unknown>): Promise<boolean> {
     const mine = ++seq
     const config = await pushConfig(patch)
     if (!config) return false
-    if (mine === seq) set({ config })
+    acceptConfig(mine, config)
     return true
+  }
+
+  let providerWrites = Promise.resolve(false)
+  function enqueueProviderWrite(run: () => Promise<boolean>) {
+    providerWrites = providerWrites.then(run).catch(() => false)
+    return providerWrites
+  }
+
+  function saveProviders(change: (providers: ProviderConfig[]) => ProviderConfig[] | undefined) {
+    return enqueueProviderWrite(async () => {
+      const current = get().config
+      const providers = current && change(current.providers)
+      return providers ? apply({ providers }) : false
+    })
   }
 
   return {
@@ -155,23 +178,21 @@ export const useConfigStore = create<ConfigState>((set, get) => {
       return apply({ scenes: next })
     },
 
-    updateProvider: async (id, patch) => {
-      const current = get().config
-      if (!current) return false
-      /* 掩码值不能被写回去，否则真 key 会被一串圆点覆盖 */
-      const safePatch = { ...patch }
-      if (safePatch.apiKey === '••••••••') delete safePatch.apiKey
-
-      const next = replaceProvider(current.providers, id, safePatch)
-      return apply({ providers: next })
-    },
+    updateProvider: (id, patch) =>
+      saveProviders((providers) => {
+        const provider = providers.find((item) => item.id === id)
+        if (!provider) return undefined
+        const next = typeof patch === 'function' ? patch(provider) : patch
+        if (!next) return undefined
+        const safePatch = { ...next }
+        if (safePatch.apiKey === '••••••••') delete safePatch.apiKey
+        return replaceProvider(providers, id, safePatch)
+      }),
 
     addProvider: async () => {
-      const current = get().config
-      if (!current) return
       const id = `provider-${Date.now().toString(36)}`
-      const next: ProviderConfig[] = [
-        ...current.providers,
+      await saveProviders((providers) => [
+        ...providers,
         {
           id,
           name: '新供应商',
@@ -182,8 +203,7 @@ export const useConfigStore = create<ConfigState>((set, get) => {
           enabled: true,
           hasKey: false,
         },
-      ]
-      await apply({ providers: next })
+      ])
     },
 
     /**
@@ -197,38 +217,36 @@ export const useConfigStore = create<ConfigState>((set, get) => {
      * ★ **没有任何凭据字段** —— 推理用 CLI 自己的登录态（Harbor 不碰 ChatGPT 凭据）。
      */
     addCodexProvider: async () => {
-      const current = get().config
-      if (!current) return
-      /* 已经有了就不重复加（连点两下不该出现两个 Codex 后端） */
-      if (current.providers.some((p) => p.kind === 'codex-cli')) return
-      const next: ProviderConfig[] = [
-        ...current.providers,
-        {
-          id: 'codex-cli',
-          name: 'ChatGPT Codex CLI（实验性）',
-          kind: 'codex-cli',
-          /* 走 CLI 不走 HTTP：两个都空是**有意的**，不是漏填 */
-          baseUrl: '',
-          apiKey: '',
-          credentialRef: '',
-          chatPath: '/chat/completions',
-          models: ['codex-cli'],
-          enabled: true,
-          hasKey: false,
-          /* 三个可选项一律留空 —— 与内核预设（`config-codex-preset.cjs`）保持同一形状。
+      await saveProviders((providers) => {
+        if (providers.some((p) => p.kind === 'codex-cli')) return undefined
+        return [
+          ...providers,
+          {
+            id: 'codex-cli',
+            name: 'ChatGPT Codex CLI（实验性）',
+            kind: 'codex-cli',
+            /* 走 CLI 不走 HTTP：两个都空是**有意的**，不是漏填 */
+            baseUrl: '',
+            apiKey: '',
+            credentialRef: '',
+            chatPath: '/chat/completions',
+            models: ['codex-cli'],
+            enabled: true,
+            hasKey: false,
+            /* 三个可选项一律留空 —— 与内核预设（`config-codex-preset.cjs`）保持同一形状。
              ★ 这里**不替用户预填**任何路径 / 代理地址 / 数据目录（自检钉住两处一致）。 */
-          codexPath: '',
-          proxy: '',
-          codexHome: '',
-        },
-      ]
-      await apply({ providers: next })
+            codexPath: '',
+            proxy: '',
+            codexHome: '',
+          },
+        ]
+      })
     },
 
     removeProvider: async (id) => {
-      const current = get().config
-      if (!current || current.providers.length <= 1) return
-      await apply({ providers: current.providers.filter((p) => p.id !== id) })
+      await saveProviders((providers) =>
+        providers.length > 1 ? providers.filter((p) => p.id !== id) : undefined,
+      )
     },
 
     chooseWorkdir: async () => {
@@ -258,9 +276,14 @@ export const useConfigStore = create<ConfigState>((set, get) => {
     },
 
     resetToDefaults: async () => {
-      const config = await resetConfig()
-      if (!config) return false
-      set({ config })
+      const ok = await enqueueProviderWrite(async () => {
+        const mine = ++seq
+        const config = await resetConfig()
+        if (!config) return false
+        acceptConfig(mine, config)
+        return true
+      })
+      if (!ok) return false
       /* 重置之后生效目录可能变了（工作目录回到默认）—— 一并读回来 */
       await get().syncWorkdir()
       return true

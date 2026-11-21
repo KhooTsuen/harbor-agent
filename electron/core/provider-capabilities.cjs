@@ -9,9 +9,7 @@
  * （中转站超时、把不支持的工具参数当普通参数吞掉、限流返回 429……），
  * 那是一件事，不是顺手能加的。
  *
- * 所以这个模块给的东西只有四样：**声明 + 预设 + 覆盖 + 查询**。
- * 每一处给用户看的地方都必须写明这一点（界面上用的是下面的 `NOTE`，
- * 不许另外写一句「已检测」之类的话）。
+ * 矩阵还可附上独立的官方规格，供设置页参考。能力声明提示见下方 `NOTE`。
  *
  * 三态很重要：
  *   true  支持        false 明确不支持        **null 未知（不猜）**
@@ -59,7 +57,24 @@ const LABELS = {
 }
 
 /** 给用户看的一句话。界面上直接用它，别各写各的 */
-const NOTE = '这是声明与预设，不是探测 —— 拿不准的一律标「未知」；真探测要联网，本项目没做'
+const NOTE = '这里是能力声明，不是探测结果。实测可在设置里单独查看和采纳。'
+
+// OpenAI 官方模型文档。仅供能力矩阵展示，始终与 caps 分开。
+const OPENAI_REFERENCE_MODELS = new Set([
+  'gpt-5.6-sol', 'gpt-6-astra', 'gpt-6.1-sol',
+  'gpt-6.2-astra', 'gpt-6.2-sol',
+])
+
+function officialReferenceFor(name) {
+  if (!OPENAI_REFERENCE_MODELS.has(name)) return undefined
+  return Object.freeze({
+    context_window: 1_050_000,
+    max_input: 922_000,
+    max_output: 128_000,
+    vision: true,
+    docsUrl: `https://developers.openai.com/api/docs/models/${name}.md`,
+  })
+}
 
 /** 全未知的一张空表 */
 function blank() {
@@ -81,8 +96,8 @@ function sanitize(raw) {
     if (value === undefined || value === null) continue
 
     if (NUMERIC_DIMS.includes(dim)) {
-      const n = Number(value)
-      out[dim] = Number.isFinite(n) && n > 0 ? Math.round(n) : null
+      const n = typeof value === 'number' || typeof value === 'string' ? Math.round(Number(value)) : 0
+      out[dim] = Number.isSafeInteger(n) && n > 0 ? n : null
     } else {
       out[dim] = value === true ? true : value === false ? false : null
     }
@@ -96,15 +111,13 @@ function sanitize(raw) {
  * 两种写法都认，因为调用方手里拿到的可能是任意一种：
  *   · `{ vision: true }`                        —— 直接就是维度表
  *   · `{ 'deepseek-chat': { vision: true } }`   —— 按模型分组（配置里存的就是这个形状）
- * 判据：出现任何一个维度名就当成维度表 —— 模型名不会正好叫 `vision`。
+ * 先取同名模型的对象，再尝试读取直接传入的维度表。
  */
 function overridesFor(model, overrides) {
   if (!overrides || typeof overrides !== 'object') return {}
-  const keys = Object.keys(overrides)
-  if (keys.some((key) => DIMENSIONS.includes(key))) return overrides
-
-  const own = overrides[String(model ?? '').trim()]
-  return own && typeof own === 'object' ? own : {}
+  const name = String(model ?? '').trim()
+  const own = Object.hasOwn(overrides, name) ? overrides[name] : undefined
+  return own && typeof own === 'object' ? own : overrides
 }
 
 /**
@@ -214,22 +227,14 @@ function missing(model, needs, overrides) {
  * 免得落盘时给每个模型都写一份全是 null 的空表。
  */
 function cleanOverrides(raw) {
-  const out = {}
+  const out = Object.create(null)
   if (!raw || typeof raw !== 'object') return out
 
   for (const [model, caps] of Object.entries(raw)) {
     const name = String(model).trim()
     if (!name || !caps || typeof caps !== 'object') continue
 
-    const clean = {}
-    for (const dim of DIMENSIONS) {
-      const value = caps[dim]
-      if (value === true || value === false) clean[dim] = value
-      else if (NUMERIC_DIMS.includes(dim)) {
-        const n = Number(value)
-        if (value !== undefined && value !== null && Number.isFinite(n) && n > 0) clean[dim] = Math.round(n)
-      }
-    }
+    const clean = Object.fromEntries(Object.entries(sanitize(caps)).filter(([, value]) => value !== null))
     if (Object.keys(clean).length > 0) out[name] = clean
   }
   return out
@@ -243,21 +248,23 @@ function cleanOverrides(raw) {
  * 拼出一个谁都没配过的结果）。
  */
 function forProviders(providers) {
-  const models = {}
-  const byProvider = {}
+  const models = Object.create(null)
+  const byProvider = Object.create(null)
   for (const provider of Array.isArray(providers) ? providers : []) {
     const providerId = String(provider?.id ?? '')
-    if (providerId) byProvider[providerId] = {}
+    if (providerId) byProvider[providerId] = Object.create(null)
     const list = Array.isArray(provider?.models) ? provider.models : []
     for (const raw of list) {
       const name = String(raw ?? '').trim()
       if (!name) continue
       const resolved = resolve(name, provider?.modelCapabilities, provider)
+      const officialReference = officialReferenceFor(name)
       const info = {
         caps: resolved.caps,
         source: resolved.source,
         preset: resolved.preset,
         presetNote: resolved.presetNote,
+        ...(officialReference ? { officialReference } : {}),
       }
       if (providerId) byProvider[providerId][name] = info
       if (!models[name]) models[name] = info

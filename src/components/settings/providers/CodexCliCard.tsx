@@ -201,7 +201,7 @@ export function CodexCliCard({ provider }: CodexCliCardProps) {
         </label>
 
         {/* 能力矩阵：这一格会按**后端种类**显示（tool_call 明确为「不支持」，见 provider-capabilities.cjs） */}
-        <ModelCapabilityList models={provider.models} providerId={provider.id} />
+        <ModelCapabilityList provider={provider} />
       </div>
     </div>
   )

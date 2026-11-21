@@ -227,6 +227,22 @@ export const ProviderSchema = z.object({
   enabled: z.boolean(),
 })
 
+/** 未确认的能力是 null。缺项也不能解释为不支持。 */
+export const ModelProbeResultSchema = z.object({
+  ok: z.boolean(),
+  at: z.number().nonnegative(),
+  providerId: z.string(),
+  model: z.string(),
+  results: z.partialRecord(
+    z.enum(['connection', 'streaming', 'tool_call', 'vision', 'usage', 'listed']),
+    z.boolean().nullable(),
+  ),
+  notes: z.record(z.string(), z.string()),
+  error: z.string().optional(),
+})
+
+export type ModelProbeResult = z.infer<typeof ModelProbeResultSchema>
+
 /** 把未知数据安全地收窄成某个类型；失败返回 null（调用方决定回退策略） */
 export function safeParse<T>(schema: z.ZodType<T>, data: unknown): T | null {
   const result = schema.safeParse(data)

@@ -198,7 +198,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     /* 上下文过长时提示或压缩。 */
     const cfg = useConfigStore.getState().config
     const maxTokens = cfg?.context?.baseTokens ?? 0
-    const window = modelWindowOf(cfg?.capabilities, thread.model)
+    const window = modelWindowOf(cfg?.capabilities, thread.model, thread.modelProviderId)
     const ratios = { warn: cfg?.context?.compactAt, auto: cfg?.context?.autoCompactAt }
     const advice = adviseCompact(thread.messages, maxTokens, ratios, window)
     if (advice.auto) {

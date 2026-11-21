@@ -62,8 +62,8 @@ export async function run() {
   )
   check('数值维度只有 context_window / max_output', caps.NUMERIC_DIMS.join(',') === 'context_window,max_output')
   check(
-    '★ 「这是声明不是探测」那句话写在 NOTE 里，且明确说了没做探测',
-    /声明/.test(caps.NOTE) && /不是探测/.test(caps.NOTE) && /没做|未做|没做探测/.test(caps.NOTE),
+    '★ NOTE 把能力声明、实测和采纳分开',
+    /声明/.test(caps.NOTE) && /不是探测/.test(caps.NOTE) && /采纳/.test(caps.NOTE),
     caps.NOTE,
   )
 
@@ -186,6 +186,41 @@ export async function run() {
   check('覆盖跟着矩阵一起下发', matrix.models['mystery-x'].caps.vision === true)
   check('没声明的模型不在矩阵里（界面会什么都不显示，而不是显示「未知」）', matrix.models['gpt-3.5-turbo'] === undefined)
   check('脏 providers 不会炸', caps.forProviders(null).models && Object.keys(caps.forProviders(null).models).length === 0)
+  const scoped = caps.forProviders([
+    { id: 'p-a', models: ['vision', 'shared'], modelCapabilities: { vision: { tool_call: true }, shared: { vision: true } } },
+    { id: 'p-b', models: ['shared'], modelCapabilities: { shared: { vision: false } } },
+  ])
+  check('模型名与能力字段同名时仍读取该模型的覆盖', scoped.providers['p-a'].vision.caps.tool_call === true)
+  check('两家同名模型的手动覆盖相互独立', scoped.providers['p-a'].shared.caps.vision === true && scoped.providers['p-b'].shared.caps.vision === false)
+
+  group('Provider 能力 / 官方参考')
+  const officialModels = ['gpt-5.6-sol', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-sol']
+  const otherModels = ['gpt-5.6', 'GPT-6.2-SOL', 'openai/gpt-6.2-sol', 'gpt-6.2-sol:free', 'gpt-4o']
+  const official = caps.forProviders([
+    { id: 'relay', models: [...officialModels, ...otherModels] },
+    { id: 'manual', models: ['gpt-6.2-sol'], modelCapabilities: { 'gpt-6.2-sol': { context_window: 8000, max_output: 512, vision: false } } },
+    { id: 'cli', kind: 'codex-cli', models: ['gpt-6.2-sol'] },
+  ])
+  for (const id of officialModels) {
+    const info = official.providers.relay[id]
+    const ref = info.officialReference
+    check(`${id} 的官方规格仅作为矩阵参考`,
+      ref?.context_window === 1_050_000 && ref.max_input === 922_000 && ref.max_output === 128_000 &&
+      ref.vision === true && ref.docsUrl === `https://developers.openai.com/api/docs/models/${id}.md` &&
+      Object.isFrozen(ref) && Object.keys(ref).length === 5 && official.models[id] === info &&
+      Object.values(info.caps).every((value) => value === null) &&
+      Object.values(info.source).every((source) => source === 'unknown') &&
+      !Object.hasOwn(caps.resolve(id), 'officialReference'))
+  }
+  check('不对别名、大小写变体、命名空间、标签或其他模型添加官方参考',
+    otherModels.every((id) => !Object.hasOwn(official.providers.relay[id], 'officialReference')))
+  const manual = official.providers.manual['gpt-6.2-sol']
+  check('官方参考和手填上限、视觉声明各自保留',
+    manual.officialReference.context_window === 1_050_000 && manual.caps.context_window === 8000 &&
+    manual.caps.max_output === 512 && manual.caps.vision === false && manual.source.context_window === 'override')
+  const cli = official.providers.cli['gpt-6.2-sol']
+  check('CLI 可以查看官方参考，仍保留自身传输能力声明',
+    cli.officialReference.vision === true && cli.caps.vision === false && cli.caps.tool_call === false)
 
   group('Provider 能力 / 配置联动')
   const normalized = configModule.normalize({

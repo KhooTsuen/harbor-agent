@@ -1,4 +1,5 @@
 import type { BalanceResult, ProviderConnectionResult, WorkbenchBridge } from '@/types/backend'
+import { parseProviderModelList, type ProviderModelListResult } from './providerModelMetadata'
 
 /* ══════════════════════════════════════════════════════════════
    供应商相关的桥包装
@@ -25,12 +26,10 @@ export async function pingProvider(providerId?: string): Promise<ProviderConnect
  *
  * 中转站动辄上百个模型，让人一个个手打进「模型列表」不现实。
  */
-export async function listProviderModels(
-  providerId?: string,
-): Promise<{ ok: boolean; models?: string[]; error?: string }> {
+export async function listProviderModels(providerId?: string): Promise<ProviderModelListResult> {
   if (!bridge) return { ok: false, error: '浏览器预览不支持拉取模型，请使用桌面版' }
   try {
-    return await bridge.listModels(providerId)
+    return parseProviderModelList(await bridge.listModels(providerId))
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }

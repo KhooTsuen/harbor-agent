@@ -36,7 +36,7 @@ function ContextGauge() {
   const cfg = useConfigStore((s) => s.config)
   if (!thread) return null
 
-  const window = modelWindowOf(cfg?.capabilities, thread.model)
+  const window = modelWindowOf(cfg?.capabilities, thread.model, thread.modelProviderId)
   const advice = adviseCompact(
     thread.messages,
     cfg?.context?.baseTokens ?? 0,
