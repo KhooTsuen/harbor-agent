@@ -8,11 +8,12 @@
  * 跑法：
  *   node scripts/preflight.mjs                  # verify + 应用自检（会闪一下窗口）
  *   node scripts/preflight.mjs --skip-app       # 只 verify（不想开窗口 / 没装 Electron）
- *   node scripts/preflight.mjs --acceptance     # 再加真机验收（真模型跑 5 类任务，会花 token）
+ *   node scripts/preflight.mjs --acceptance     # 再加 Windows 离线适配器验收
  *
  * 它不是钩子的替代品：钩子拦「忘了跑」，它管「跑全」。
  */
-import { runScript, step } from './lib/run.mjs'
+import { runScript, runScriptResult, appSelfTestPassed, ROOT, step } from './lib/run.mjs'
+import { makeRunDir } from '../tools/acceptance-fixtures.mjs'
 
 const flags = new Set(process.argv.slice(2))
 const skipApp = flags.has('--skip-app')
@@ -31,21 +32,30 @@ if (skipApp) {
   skipped.push('应用自检 npm run test:app（--skip-app）')
 } else {
   step('2/3 应用自检（真 Electron 起来清点 IPC 通道，窗口会闪一下）')
-  if (!runScript('test:app')) {
+  const dataDir = makeRunDir(ROOT)
+  const env = { ...process.env, HARBOR_UNIT_TEST: '1', HARBOR_UNIT_TEST_DATA_DIR: dataDir }
+  delete env.VITE_DEV_SERVER_URL
+  delete env.ELECTRON_RUN_AS_NODE
+  delete env.HARBOR_E2E_EPHEMERAL_CREDENTIALS
+  const result = runScriptResult('test:app', { stdio: ['ignore', 'pipe', 'pipe'], env, timeout: 30000 })
+  if (result.stdout) console.log(result.stdout)
+  if (result.stderr) console.error(result.stderr)
+  console.log(`应用自检隔离数据：${dataDir}`)
+  if (!appSelfTestPassed(result, dataDir)) {
     console.log('\n✗ 应用自检没过 —— 看输出里的 channelsMissing。')
     console.log('  常见的：handler 注册块中间抛错 → 后面的通道**静默不注册**（窗口照开）。')
     process.exit(1)
   }
-  done.push('test:app（channelsMissing 为空）')
+  done.push('test:app（源码 Electron 结构化报告通过）')
 }
 
 if (withAcceptance) {
-  step('3/3 真机验收（真模型跑 5 类任务，按产物判定成败 —— 会花 token）')
-  if (!runScript('acceptance')) {
-    console.log('\n✗ 验收没过 —— 看产物缺在哪一步。')
+  step('3/3 Windows 离线验收（API SSE 和 Codex CLI 适配器，不启动应用、不请求模型）')
+  if (!runScript('acceptance', { args: ['--fixtures'] })) {
+    console.log('\n✗ 离线夹具验收没过。')
     process.exit(1)
   }
-  done.push('acceptance（真机 5 类任务）')
+  done.push('acceptance（Windows 离线适配器）')
 }
 
 console.log(`\n✓ 机器能查的都过了：${done.join(' · ')}`)

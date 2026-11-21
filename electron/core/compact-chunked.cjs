@@ -137,12 +137,7 @@ function splitTranscript(transcript, budgetChars) {
   return out.filter(Boolean)
 }
 
-/**
- * 一段的摘要。**单段失败不抛** —— 少一段摘要，好过整次压缩白跑
- * （大会话里常见某一段是超长工具输出，单独失败不该毁掉全部工作）。
- *
- * @returns {Promise<string>} 失败给空串
- */
+/** 单段失败时不提交压缩点，否则未摘要的原文也会从后续请求里移除。 */
 async function summarizeOneChunk(text, index, total, dropped, options) {
   const note =
     dropped > 0
@@ -153,8 +148,9 @@ async function summarizeOneChunk(text, index, total, dropped, options) {
       { role: 'user', content: `${note}这是第 ${index}/${total} 段，请只总结这一段：\n\n${text}` },
     ])
   } catch (error) {
+    if (options.signal?.aborted || error?.name === 'AbortError') throw error
     log.warn(`第 ${index}/${total} 段摘要失败：${(error && error.message) || error}`)
-    return ''
+    throw new Error(`第 ${index}/${total} 段摘要失败，未应用压缩`)
   }
 }
 
@@ -196,10 +192,9 @@ async function summarizeChunked(options) {
 
   const parts = []
   for (let i = 0; i < use.length; i += 1) {
-    const one = await summarizeOneChunk(use[i], i + 1, use.length, dropped, options)
-    if (one) parts.push(one)
+    parts.push(await summarizeOneChunk(use[i], i + 1, use.length, dropped, options))
   }
-  if (parts.length === 0) throw new Error('所有分段都没能生成摘要（模型都没有返回内容）')
+  if (parts.length === 0) throw new Error('这段对话没有可压缩的内容')
 
   /* 只有一段且没丢东西 → 它本身就是完整摘要，不必再花一次合并 */
   if (parts.length === 1 && dropped === 0) {

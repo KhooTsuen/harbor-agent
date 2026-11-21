@@ -19,6 +19,8 @@ const {
   cleanupParts,
 } = require('./download-plan.cjs')
 
+/** 分段顺序执行，每个任务最多同时使用一个连接。 */
+const MAX_CONNECTIONS_PER_TASK = 1
 /** 失败重试次数；第 n 次退避 RETRY_BASE_MS × n */
 const MAX_RETRIES = 3
 const RETRY_BASE_MS = 500
@@ -222,10 +224,11 @@ async function downloadFile(options) {
   fs.renameSync(partFile, file)
   progress(true)
 
-  return { bytes: received, total: total || received, resumed, connections: segments.length }
+  return { bytes: received, total: total || received, resumed, connections: MAX_CONNECTIONS_PER_TASK }
 }
 
 module.exports = {
+  MAX_CONNECTIONS_PER_TASK,
   DEFAULT_CONNECTIONS,
   MIN_SEGMENT_BYTES,
   MAX_RETRIES,

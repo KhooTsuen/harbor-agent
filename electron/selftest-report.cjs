@@ -245,6 +245,7 @@ async function runSelfTest(win) {
   console.log('\n════════ 自检结果 ════════')
   console.log(JSON.stringify(report, null, 2))
   console.log('══════════════════════════\n')
+  console.log(`HARBOR_SELF_TEST_JSON ${JSON.stringify(report)}`)
 
   app.quit()
 }

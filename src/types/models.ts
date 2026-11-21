@@ -254,6 +254,7 @@ export interface ChatSendPayload {
   requestTime?: number
   mode?: string
   model?: string
+  modelProviderId?: string
   /** 这条会话自己的工作目录（不传就用全局默认） */
   workdir?: string
   /** 会话 id：审计、路径授权、任务台账都靠它串起来 */

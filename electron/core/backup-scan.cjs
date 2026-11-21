@@ -39,6 +39,8 @@ const ITEMS = [
    */
   { name: 'tasks', dir: true },
   { name: 'changesets', dir: true },
+  { name: 'artifacts', dir: true },
+  { name: 'schedules.json', dir: false },
 ]
 
 function backupRoot() {

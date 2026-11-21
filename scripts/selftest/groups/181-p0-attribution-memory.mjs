@@ -53,12 +53,14 @@ export async function run() {
     attribution.decide({ resumeTaskId: paused.id, sessionId: S, goal: '随便' }).kind === 'resume',
   )
   check(
-    '显式指向一条已完成的 → 新建，理由说清',
+    '显式指向已完成或其他会话的任务 → 拒绝恢复',
     (() => {
       const done = newTask('干完了', S)
       taskCore.finish(done.id, { status: 'completed', result: 'ok' })
-      const d = attribution.decide({ resumeTaskId: done.id, sessionId: S })
-      return d.kind === 'new' && d.reason === 'explicit-completed'
+      return [[done.id, S], [paused.id, 'other-session']].every(([resumeTaskId, sessionId]) => {
+        try { attribution.decide({ resumeTaskId, sessionId }); return false }
+        catch (error) { return /没有新建任务/.test(error.message) }
+      })
     })(),
   )
 

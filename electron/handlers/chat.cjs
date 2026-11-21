@@ -4,12 +4,12 @@ const bounds = require('../core/capability-bounds.cjs')
 const life = require('../core/lifecycle.cjs')
 const bus = require('../core/events.cjs')
 const metrics = require('../core/metrics.cjs')
-const longPaste = require('../core/long-paste.cjs')
 const { createEmitter } = require('../core/chat-emit.cjs')
 const config = require('../core/config.cjs')
 const log = require('../core/log.cjs')
 const { currentHistoryLimit, lastUserText, windowHistory } = require('./chat-parts.cjs')
 const { withRequestedModel } = require('../core/model-select.cjs')
+const { boundProvider } = require('../core/loop-route.cjs')
 const userConstraints = require('../core/user-constraints.cjs')
 /* AG-053：两条「问一句等回话」的往返拆到 ./chat-confirm.cjs（这边贴着 300 行） */
 const chatConfirm = require('./chat-confirm.cjs')
@@ -18,8 +18,6 @@ const codexMcp = require('../core/codex-mcp-lifecycle.cjs')
 const usageBucket = require('../core/usage-bucket.cjs')
 function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd }) {
   chatConfirm.register({ ipcMain })
-  /* ── 发起一轮对话 ─────────────────────────────────────── */
-
   ipcMain.handle('chat:send', async (_event, payload) => {
     const requestId = payload?.requestId ?? `req_${Date.now().toString(36)}`
     const rawHistory = Array.isArray(payload?.messages) ? payload.messages : []
@@ -32,10 +30,11 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
 
     const current = config.get()
     /* ★ 会话自己选的模型要盖过全局 —— 来由与口径见 core/model-select.cjs */
-    const picked = withRequestedModel(current, payload?.model)
+    const picked = withRequestedModel(current, payload?.model, payload?.collab ? undefined : payload?.modelProviderId)
     const effective = picked.config
-    /* 预检：按这个模型挑供应商；`activeProvider` 是模块函数，当配置方法调会 TypeError */
-    const provider = config.providerForModel(effective.assistant.model) ?? config.activeProvider()
+    const provider = effective._modelProviderId
+      ? boundProvider(effective)
+      : config.providerForModel(effective.assistant.model, effective) ?? config.activeProvider()
     /*
      * 优先用这条会话自己的工作目录（侧栏里每条对话可以挂不同目录）；
      * 没挂 / 目录已经不存在 → 回落到默认工作目录。
@@ -70,54 +69,14 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
     const { emit, flush } = createEmitter({ requestId, phaseKey, send })
 
     if (!provider) {
-      emit({ type: 'error', message: '还没有配置供应商，去「设置 → 模型」里加一个' })
-      /* 这条路径不经过下面的 finally，得自己收尾，不然时间线留在内存里 */
+      const error = effective._modelProviderId ? '当前对话指定的供应商已不可用或不再提供此模型，请重新选择' : '还没有配置供应商，去「设置 → 模型」里加一个'
+      emit({ type: 'error', message: error })
       metrics.finish(phaseKey)
-      return { ok: false, error: '没有配置供应商' }
+      return { ok: false, error }
     }
 
     /* 用时以「用户按下发送」为准（渲染层带来）；没带就退化成主进程收到的时间 */
     const startedAt = Date.now()
-
-    /*
-     * 长消息落文件（2026-10-04，见 `core/long-paste.cjs` 的文件头）。
-     * 为什么在内核做：要落在**工作目录**里（内核才解析得出它），而渲染层没有
-     * 「静默写文件」的通道（新开一条 IPC 是更大的改动，也不该开）；只动这一轮刚发的那条。
-     * ★ 只改「发给模型的那一份」：会话文件与气泡里一直是完整原文；落了文件就发一条
-     *   attachment 事件把路径显出来（不静默，不许悄悄换）。
-     */
-    const lastUserAt = (() => {
-      for (let i = history.length - 1; i >= 0; i -= 1) if (history[i]?.role === 'user') return i
-      return -1
-    })()
-    if (lastUserAt >= 0) {
-      const planned = longPaste.offload({
-        text: history[lastUserAt].content,
-        workdir,
-        sessionId,
-      })
-      if (planned.changed) {
-        history[lastUserAt].content = planned.outgoing
-        emit({
-          type: 'attachment',
-          path: planned.path,
-          chars: planned.chars,
-          kept: planned.kept,
-          created: planned.created,
-        })
-        here.info(
-          `长消息已落文件：${planned.path}（${planned.chars} 字符 → 发前 ${planned.kept}，${planned.created ? '新写' : '复用'}）`,
-        )
-      } else if (planned.error) {
-        emit({
-          type: 'notice',
-          level: 'warning',
-          title: '长消息没能落成文件',
-          text: `${planned.error} —— 这条消息只能按对话预算裁剪，超出的部分模型看不到`,
-        })
-        here.warn(`长消息落文件失败（${planned.reason}）：${planned.error}`)
-      }
-    }
 
     const controller = new AbortController()
     /*
@@ -129,7 +88,7 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
 
     /* sessionId 一并带上：「需要你确认」的系统通知点开后要跳回这条对话（P1-3） */
     const confirm = (request) => chatConfirm.askUser(requestId, request, emit, sessionId)
-    const latestUserText = lastUserText(history)
+    const latestUserText = require('../core/loop-route.cjs').lastUserText(rawHistory)
     const { provider: visionProvider, model: visionModel } =
       require('../core/codex-mcp-vision.cjs').forRun(payload, effective, provider)
     /* ★ Codex MCP 桥的审批上下文：桥按 runId 找回**这条对话**的 confirm ——

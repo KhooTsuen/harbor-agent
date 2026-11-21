@@ -1,7 +1,7 @@
 /**
  * 打发布包（便携版 zip）
  *
- *   node scripts/release-zip.mjs
+ *   node scripts/release-zip.mjs <独立发布构建目录>
  *
  * 产物：`dist-portable/harbor-<版本>-win-x64.zip`（和往期 Release 的资产名一致）
  *
@@ -19,31 +19,40 @@
  * 而 git-bash 里那个 GNU tar 不能。不引任何 npm 依赖。
  */
 
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { releaseSource, verifyReleaseDirectory, verifyReleaseZip } from './portable-build-info.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const APP_DIR = join(ROOT, 'dist-portable', 'Harbor')
-
 function fail(message) {
   console.error(`打包失败：${message}`)
   process.exit(1)
 }
 
-if (!existsSync(APP_DIR)) fail('还没有 dist-portable/Harbor，先跑 npm run package')
+const argsIn = process.argv.slice(2)
+if (argsIn.length !== 1) fail('先运行 node scripts/build-portable.mjs --release，再将输出目录传给 npm run release:zip -- <目录>')
+const APP_DIR = resolve(argsIn[0])
+if (!existsSync(APP_DIR)) fail('独立发布构建目录不存在')
 
 const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 const packaged = join(APP_DIR, 'resources', 'app', 'package.json')
-if (!existsSync(packaged)) fail('包内没有 resources/app/package.json，先跑 npm run package')
+if (!existsSync(packaged)) fail('包内没有 resources/app/package.json')
 const packagedVersion = JSON.parse(readFileSync(packaged, 'utf8')).version
 if (packagedVersion !== version) {
   fail(`包内版本 ${packagedVersion} 和 package.json 的 ${version} 不一致 —— 先 npm run package`)
 }
 
 const out = join(ROOT, 'dist-portable', `harbor-${version}-win-x64.zip`)
+let source
+try {
+  source = releaseSource(ROOT, version)
+  verifyReleaseDirectory(APP_DIR, source)
+} catch (error) {
+  fail(error.message)
+}
 
 /** Windows 自带的 bsdtar；找不到就退回 PATH 上的 tar（并要求它是 bsdtar） */
 function tarBin() {
@@ -52,29 +61,34 @@ function tarBin() {
 }
 
 const bin = tarBin()
+const stage = mkdtempSync(join(dirname(out), '.release-zip-'))
+const stagedZip = join(stage, 'verified.zip')
 const args = [
   '-a',
   '-c',
   '-f',
-  out,
+  stagedZip,
   /* ★ data/ 是用户数据（含密钥），发布包里绝不能有 */
   '--exclude=data',
   '--exclude=data/*',
+  '--exclude=data-location.json',
+  '--exclude=data-location.json.*',
   '-C',
   APP_DIR,
   '.',
 ]
-console.log(`打包 ${version} → ${out}`)
-const res = spawnSync(bin, args, { stdio: 'inherit' })
-if (res.status !== 0) fail(`tar 退出码 ${res.status}`)
-
-const mb = statSync(out).size / 1048576
-console.log(`完成：${(mb).toFixed(0)}MB`)
-
-/* 用 tar 列一遍，确认包里**没有** data/（比"相信 --exclude 生效"强） */
-const list = spawnSync(bin, ['-tf', out], { encoding: 'utf8' })
-const names = (list.stdout ?? '').split('\n')
-const leaked = names.filter((n) => /^\.?\/?data(\/|$)/.test(n.trim()))
-if (leaked.length > 0) fail(`包里混进了 data/：${leaked.slice(0, 3).join(', ')}`)
-if (!names.some((n) => n.includes('Harbor.exe'))) fail('包里没有 Harbor.exe，检查 dist-portable/Harbor')
-console.log(`校验：${names.length} 个条目，没有 data/，Harbor.exe 在`)
+try {
+  console.log(`打包 ${version} → ${out}`)
+  const res = spawnSync(bin, args, { stdio: 'inherit' })
+  if (res.status !== 0) throw res.error ?? new Error(`tar 退出码 ${res.status}`)
+  const count = verifyReleaseZip(stagedZip, source)
+  renameSync(stagedZip, out)
+  const mb = statSync(out).size / 1048576
+  console.log(`完成：${mb.toFixed(0)}MB，校验 ${count} 个文件的 SHA-256，与 ${source.ref} 一致`)
+} catch (error) {
+  console.error(`打包失败：${error.message}`)
+  process.exitCode = 1
+} finally {
+  if (existsSync(stagedZip)) unlinkSync(stagedZip)
+  rmdirSync(stage)
+}

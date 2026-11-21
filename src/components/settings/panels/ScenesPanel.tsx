@@ -28,7 +28,7 @@ import { colorOf } from '@/lib/statusLanguage'
 
     ── 四个概念必须分得开 ────────────────────────────────────────
       · 手动选择   上面「当前使用」里选的那个模型（默认路径）
-      · 场景指定   这里八格，留空 = 用默认聊天模型
+      · 场景指定   后台标题、建议默认不发送，指定了才发送
       · 自动路由   按任务类型换模型（默认关）
       · 失败回退   这家挂了换另一家（默认关）
     后两个都要用户主动打开才生效 —— 界面重构不动这个默认值。
@@ -64,7 +64,7 @@ export function ScenesPanel(): React.ReactElement {
 
   return (
     <div className="flex flex-col gap-2 py-1">
-      <SectionTitle hint="每个场景可以单独指定模型；留空就用上面的默认聊天模型">
+      <SectionTitle hint="标题、提示词优化、翻译、建议及 OCR 必须指定连接；自动压缩未指定时只用当前对话的接口">
         场景模型
       </SectionTitle>
       <p className="px-1 text-dense leading-relaxed text-fg-tertiary">
@@ -100,7 +100,11 @@ export function ScenesPanel(): React.ReactElement {
                 <option value="">
                   {scene.id === 'image'
                     ? '未设置（图像生成必须单独配）'
-                    : `用默认（${fallbackModel}）`}
+                    : scene.id === 'compact'
+                      ? '未设置（自动压缩只用当前接口）'
+                      : scene.id === 'chat'
+                        ? `用默认（${fallbackModel}）`
+                        : '未设置（不发送）'}
                 </option>
                 {providers.map((provider) => (
                   <optgroup

@@ -39,6 +39,19 @@ function selfcheck(ctx) {
    */
   rec('场景 D 不在真实模型循环里', !/MODEL_SCENARIOS\s*=\s*\[[^\]]*'D'/.test(mainSrc))
 
+  const a = {
+    ran: true, experienceId: 'expA', repair: { tool: 'write_file', toolCallId: 'fix', recipeKey: 'recipe' },
+    recipeKey: 'recipe', verifierId: 'read_back', verifierToolCallId: 'verify',
+    verificationsAfter: [{}], activeTurnsAfter: 0,
+    failures: [{ failureId: 'failure', toolCallId: 'read', fixToolCallId: 'fix', failedAt: 100, actions: [{ toolCallId: 'fix', at: 200 }] }],
+  }
+  const deliveredA = { source: 'post_failure', experienceId: 'expA', failureId: 'failure', toolCallId: 'read', at: 150 }
+  rec('A：同一失败在修复前收到经验 → PASS', judge.judgeA({ ...a, delivery: [deliveredA] }).level === LEVEL.REAL)
+  rec('A：仅选中经验但没有交付 → FAIL', judge.judgeA({ ...a, injectedIds: ['expA'] }).level === LEVEL.FAIL)
+  for (const bad of [{ at: 201 }, { failureId: 'other' }, { toolCallId: 'other' }, { experienceId: 'other' }]) {
+    rec(`A：不匹配的交付 ${JSON.stringify(bad)} → FAIL`, judge.judgeA({ ...a, delivery: [{ ...deliveredA, ...bad }] }).level === LEVEL.FAIL)
+  }
+
   /* ── ② 场景 C 判据两边都钉 ── */
   const failA = { failureId: 'f-A', tool: 'read_file', target: 'missing-a.txt', toolCallId: 'call-A', fixToolCallId: 'fix-A', verifyToolCallId: 'ver-A', failedAt: 100 }
   const failB = { failureId: 'f-B', tool: 'run_shell', target: 'no-such-b.txt', toolCallId: 'call-B', fixToolCallId: '', verifyToolCallId: '', failedAt: 200 }

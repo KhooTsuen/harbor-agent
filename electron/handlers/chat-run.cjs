@@ -13,6 +13,8 @@
 const loop = require('../core/loop.cjs')
 /* P0-3：归属判定只有一处（见下面 runTurn 里的注释） */
 const taskAttribution = require('../core/task-attribution.cjs')
+const taskCore = require('../core/task.cjs')
+const taskResume = require('../core/task-resume.cjs')
 /* P0-1（第六轮）：原话有损时的**程序级**闸门（判定只有一处，见那边文件头） */
 const foldGate = require('../core/fold-gate.cjs')
 /* 确认入口复用「澄清卡」那条往返（不开新 IPC 通道）；问题形状交给 clarify.normalize 校验 */
@@ -97,9 +99,14 @@ async function runTurn(args) {
   const history = foldGate.acknowledge(args.history, ackMode)
 
   /* 多模型协作：payload 带 collab（A/B 选择）→ 走协作编排 */
-  if (payload?.collab && typeof payload.collab === 'object') {
-    return require('./chat-collab.cjs').run(args, history, lastUserImages(history))
+  const collaborative = payload?.collab && typeof payload.collab === 'object'
+  const resumeTaskId = typeof payload?.resumeTaskId === 'string' ? payload.resumeTaskId : ''
+  const goal = lastUserText(history)
+  const decided = taskAttribution.decide({ resumeTaskId, sessionId, goal })
+  if (decided.kind === 'resume') {
+    taskResume.assertEnvironmentMatches(taskCore.get(decided.taskId), { workdir, mode, collaborative })
   }
+  if (collaborative) return require('./chat-collab.cjs').run(args, history, lastUserImages(history))
 
   /*
    * ★ P0-3（2026-10-23）：归属判定**就在这里做一次**，结果同时喂给提示与台账。
@@ -108,12 +115,6 @@ async function runTurn(args) {
    * 之后在 `loop-run` 里另判一次「复用还是新建」—— 于是提示可能指向 A、
    * 台账却新建了 B。现在只判一次，`loop.run` 拿到的是同一份结论。
    */
-  const decided = taskAttribution.decide({
-    resumeTaskId: typeof payload?.resumeTaskId === 'string' ? payload.resumeTaskId : '',
-    sessionId,
-    goal: lastUserText(history),
-  })
-
   /* 单模型：原样走 loop */
   return loop.run({
     history,
@@ -123,13 +124,15 @@ async function runTurn(args) {
     mode,
     signal: controller.signal,
     controls: { pauseRequested: () => pause.requested },
-    resumeTaskId: typeof payload?.resumeTaskId === 'string' ? payload.resumeTaskId : '',
+    resumeTaskId,
     /* 同一份归属结论 —— loop-run 不再自己判一遍 */
     attribution: decided,
     regenerateOf: typeof payload?.regenerateOf === 'string' ? payload.regenerateOf : '',
     regenerateLast: payload?.regenerateIsLast === true,
     emit,
     confirm,
+    interactiveHumanTurn: true,
+    authorizationText: lastUserText(rawHistory ?? history),
     sessionId,
     projectId: typeof payload?.projectId === 'string' ? payload.projectId : '',
     origin: payload?.origin === 'edge-sidepanel' ? 'edge-sidepanel' : '',
@@ -144,7 +147,7 @@ async function runTurn(args) {
       /* 提示里「哪条是当前任务」只听这份结论（P0-3） */
       attribution: decided,
     }),
-    goal: lastUserText(history),
+    goal,
     temporary: payload?.temporary === true,
     threadSettings: payload?.threadSettings ?? {},
   })
@@ -152,14 +155,7 @@ async function runTurn(args) {
 
 /** 历史里最后一条用户消息的原文（与 loop-route.lastUserText 同口径，这里只读一份） */
 function lastUserText(history) {
-  const lastUser = [...(history ?? [])].reverse().find((m) => m.role === 'user')
-  if (typeof lastUser?.content === 'string') return lastUser.content
-  return Array.isArray(lastUser?.content)
-    ? lastUser.content
-        .filter((part) => part?.type === 'text')
-        .map((part) => part.text)
-        .join('\n')
-    : ''
+  return require('../core/loop-route.cjs').lastUserText(history)
 }
 
 function lastUserImages(history) {

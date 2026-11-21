@@ -7,6 +7,7 @@ import { useErrorsStore } from '@/stores/useErrorsStore'
 import { STATUS_CLASS, type UiStatus } from '@/lib/statusLanguage'
 import { cn } from '@/lib/utils'
 import { useUIStore } from '@/stores/useUIStore'
+import { modelFailureHint } from '@/lib/modelFailureHint'
 
 /* ══════════════════════════════════════════════════════════════
    错误清单（右栏「错误」标签）
@@ -233,13 +234,17 @@ export function ErrorsPanel(): ReactElement {
 function ErrorRow({ entry }: { entry: ErrorEntry }) {
   const tone = STATUS_CLASS[SEV_STATUS[entry.severity] ?? 'neutral']
   const openSettings = useUIStore((s) => s.openSettings)
+  const modelIssue =
+    entry.origin === 'model' ? modelFailureHint(entry.message, entry.kind) : undefined
+  const hint = modelIssue?.next ?? entry.hint
+  const settings = modelIssue?.settings ?? (entry.kind === 'auth' ? '检查模型连接' : undefined)
   return (
     <li className="rounded-sm border border-line-hairline bg-bg-raised/30">
       <details className="group">
         <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2 py-1 text-xs text-fg-secondary hover:bg-bg-hover">
           <span className={cn('size-1.5 shrink-0 rounded-full', tone.bg)} aria-hidden />
           <span className="shrink-0 text-2xs text-fg-secondary">
-            {ISSUE_NAMES[entry.kind] ?? '运行问题'}
+            {modelIssue?.title ?? ISSUE_NAMES[entry.kind] ?? '运行问题'}
           </span>
           <span className="min-w-0 flex-1 truncate" title={entry.message}>
             {entry.message}
@@ -257,14 +262,14 @@ function ErrorRow({ entry }: { entry: ErrorEntry }) {
           </p>
           {entry.context?.sessionId ? <p>受影响对话：{entry.context.sessionId}</p> : null}
           {entry.context?.taskId ? <p>受影响任务：{entry.context.taskId}</p> : null}
-          {entry.hint ? <p className="text-fg-secondary">建议：{entry.hint}</p> : null}
-          {entry.kind === 'auth' ? (
+          {hint ? <p className="text-fg-secondary">建议：{hint}</p> : null}
+          {settings ? (
             <button
               type="button"
               className="self-start underline"
               onClick={() => openSettings('models')}
             >
-              检查模型连接
+              {settings}
             </button>
           ) : null}
           <p>技术分类：{entry.kind}</p>

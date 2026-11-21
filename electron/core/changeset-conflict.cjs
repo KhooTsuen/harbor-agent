@@ -4,14 +4,7 @@
  * 为什么单独一个文件：`changeset.cjs` 已经贴到 300 行红线，判定 + 执行塞进去必破线；
  * 而且「什么算冲突」这条判据要能被自检单独钉住，不跟写 meta 的细节混在一起。
  *
- * ⚠️ 这条判据只服务 **整批撤销**（`changeset.rollback(id)`，界面上那个「撤销」按钮）。
- * 「撤到某个检查点」走 `changeset-rollback.cjs`，那边**没有**这套保护 —— 见本轮交付报告
- * 的「已知遗留」。
- *
- * ★ 为什么需要它（2026-11-06 隔离探针实测的现状）：`rollback()` 以前拿到快照就无条件写回。
- *   于是「11 月 1 日那次事务」的快照，可以盖掉此后任何合法改动 —— 探针里同一个文件
- *   被更晚的两次（已提交、且用户认可的）改动改过，点一下撤销就回到旧内容，界面上只报
- *   「已撤销，恢复 1 个」，看不出丢了什么。
+ * 整批撤销和检查点撤销共用这里的覆盖冲突判定。
  *
  * ★ 判据分三条，逐文件独立判，任一命中就**一个字都不写盘**：
  *   A `later_changeset` —— 另一个**没被撤回**的事务也在 `record()` 过同一个文件，
@@ -38,6 +31,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const log = require('./log.cjs')
+const { writeAtomic } = require('./safe-write.cjs')
 
 /*
  * mtime 与「事务收尾时刻」之间允许的偏差。
@@ -244,51 +238,54 @@ function rollback(id, options = {}) {
   const meta = changeset.readMeta(key)
   if (!meta) return { ok: false, error: '事务不存在', restored: [], removed: [], failed: [] }
 
-  const force = options?.force === true
-  if (!force) {
-    const conflicts = inspect(key, meta)
-    if (conflicts.length > 0) {
-      /* 一个字都不写：不碰文件、不改 meta.status —— 用户取消之后这条事务还撤得动 */
-      log.info(`撤销被拦下（会覆盖 ${conflicts.length} 个文件的新改动）：${key}`)
-      return { ok: true, blocked: true, forced: false, conflicts, restored: [], removed: [], failed: [] }
-    }
-  }
-
   const restored = []
   const removed = []
   const failed = []
+  const force = options?.force === true
+  const result = { ok: true, blocked: false, forced: force, restored, removed, failed }
+  if (meta.status === 'rolled-back') return result
 
-  for (const entry of meta.files) {
+  // 重试时不重写已恢复的文件，避免新的 mtime 把先前成功的文件误判成冲突。
+  const pending = meta.files.filter((entry) => {
+    try {
+      if (!entry.existed) fs.lstatSync(entry.path)
+      else if (entry.snapshot && entry.snap) {
+        const snap = path.join(changeset.root(), key, 'files', entry.snap)
+        const live = fs.lstatSync(entry.path)
+        if (live.isFile() && live.size === fs.statSync(snap).size && fs.readFileSync(entry.path).equals(fs.readFileSync(snap))) return false
+      }
+    } catch (error) {
+      if (!entry.existed && error?.code === 'ENOENT') return false
+    }
+    return true
+  })
+  const conflicts = force ? [] : inspect(key, meta, { only: pending.map((entry) => entry.path) })
+  if (conflicts.length > 0) return { ...result, blocked: true, conflicts }
+
+  for (const entry of pending) {
     try {
       if (!entry.existed) {
-        if (fs.existsSync(entry.path)) fs.rmSync(entry.path, { force: true })
+        fs.rmSync(entry.path, { force: true })
         removed.push(entry.path)
-        continue
-      }
-
-      if (!entry.snapshot || !entry.snap) {
+      } else if (!entry.snapshot || !entry.snap) {
         failed.push({ path: entry.path, reason: entry.reason ?? '没有快照' })
-        continue
+      } else {
+        const content = fs.readFileSync(path.join(changeset.root(), key, 'files', entry.snap), 'utf8')
+        fs.mkdirSync(path.dirname(entry.path), { recursive: true })
+        writeAtomic(entry.path, content)
+        restored.push(entry.path)
       }
-
-      const content = fs.readFileSync(path.join(changeset.root(), key, 'files', entry.snap), 'utf8')
-      fs.mkdirSync(path.dirname(entry.path), { recursive: true })
-      fs.writeFileSync(entry.path, content, 'utf8')
-      restored.push(entry.path)
     } catch (error) {
       failed.push({ path: entry.path, reason: error instanceof Error ? error.message : String(error) })
     }
   }
-
-  meta.status = 'rolled-back'
-  meta.rolledBackAt = Date.now()
-  changeset.writeMeta(key, meta)
-
-  log.info(
-    `改动事务回滚${force ? '（用户确认覆盖）' : ''}：恢复 ${restored.length} 个，` +
-      `删除 ${removed.length} 个，失败 ${failed.length} 个`,
-  )
-  return { ok: true, blocked: false, forced: force, restored, removed, failed }
+  if (failed.length === 0) {
+    meta.status = 'rolled-back'
+    meta.rolledBackAt = Date.now()
+    changeset.writeMeta(key, meta)
+  }
+  log.info(`改动事务回滚：恢复 ${restored.length} 个，删除 ${removed.length} 个，失败 ${failed.length} 个`)
+  return { ...result, ok: failed.length === 0 }
 }
 
 module.exports = { rollback, inspect, laterThanSettled, MTIME_SLACK_MS, batchSettled }

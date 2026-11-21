@@ -173,8 +173,10 @@ async function runLoop(options) {
       emit,
       signal,
       allowNetwork: ctx.allowNetwork,
+      disableHarborMcp: ctx.allowTools === false || options.delegated === true,
       /* AG-040：自动重试次数由预算决定（默认 3） */
       maxRetries: plan.maxRetries,
+      onAttemptStart: stream.startAttempt,
       onContent: stream.content,
       onReasoning: stream.reasoning,
       onUsage: (usage) => {
@@ -227,6 +229,7 @@ async function runLoop(options) {
         taskId: options.taskId ?? '', goal: options.goal ?? '',
         baseArgs: { config, provider: useProvider, model: useModel, signal, emit, traceId: traceKey(options), taskId: options.taskId ?? '', maxRetries: 0 } })
       if (reply.usage) totalUsage = mergeUsage(totalUsage, reply.usage)
+      if (signal.aborted) throw new DOMException('aborted', 'AbortError')
 
       /* 收尾前打最后一个检查点，写明「到这为止是好的」 */
       if (options.taskId) {

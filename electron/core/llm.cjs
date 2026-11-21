@@ -1,11 +1,4 @@
-/**
- * 模型接入（OpenAI 兼容）
- *
- * 只做流式。理由：这个 UI 处处依赖「边生成边显示」——
- * 折叠的思考、打字机、可中断，全都建立在流上。
- *
- * 支持：SSE 解析（跨 chunk 半行）/ 流式 reasoning / 工具调用 / AbortSignal 中断。
- */
+/** OpenAI 兼容模型流：解析 SSE、工具调用、推理和中断。 */
 
 const http = require('./http.cjs')
 const log = require('./log.cjs')
@@ -44,7 +37,7 @@ function parseSseLine(line) {
  *   finishReason: string|null, sawDone: boolean, ttftMs: number|null, latencyMs: number }>}
  *   `sawDone` = 见过 `[DONE]`；判「流有没有正常收尾」只能看它，不能看 finish_reason。
  */
-async function chatStreamImpl(options) {
+async function chatStreamImpl(options, reportUsage) {
   const {
     label,
     baseUrl,
@@ -135,6 +128,11 @@ async function chatStreamImpl(options) {
     const error = Object.assign(new Error(`上游返回 ${response.status}：${short || response.statusText}`), {
       status: response.status,
     })
+    try {
+      reportUsage(JSON.parse(limited.text)?.usage)
+    } catch {
+      /* 非 JSON 错误响应不提供用量。 */
+    }
     throw error
   }
   if (!response.body) throw new Error('上游没有返回流式响应体')
@@ -154,96 +152,99 @@ async function chatStreamImpl(options) {
   const toolCallMap = new Map()
   let usage = null
   let finishReason = null
-  /** 见过 `[DONE]` 吗 —— 判断流是否正常收尾**只能看它**（不能用「有没有 finish_reason」：
-      很多中转站正常答完也不发）。显式带出去：字段缺失 = 不知道，调用方不许据此判截断。 */
+  // 终帧先于底层连接关闭。
   let sawDone = false
 
-  for (;;) {
-    /* 快路径：上一个 chunk 处理完就已经断了，不必再等 reader */
-    if (signal?.aborted) {
-      offAbort()
-      throw new DOMException('aborted', 'AbortError')
-    }
-    idle.arm()
-    let step
-    try {
-      step = await idle.race(reader.read())
-    } catch (error) {
+  try {
+    while (!sawDone) {
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
+      idle.arm()
+      let step
+      try {
+        step = await idle.race(reader.read())
+      } catch (error) {
+        idle.stop()
+        if (idle.timedOut() && !signal?.aborted) throw new Error(idle.message)
+        throw error
+      }
       idle.stop()
-      if (idle.timedOut() && !signal?.aborted) throw new Error(idle.message)
-      throw error
-    }
-    idle.stop()
-    const { done, value } = step
-    if (done) break
-
-    buffer += decoder.decode(value, { stream: true })
-
-    /* SSE 以空行分隔事件；这里按行处理，最后一行可能不完整，留在 buffer 里 */
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-
-    for (const line of lines) {
-      const parsed = parseSseLine(line)
-      if (!parsed) continue
-      if (parsed.done) {
-        sawDone = true
-        buffer = ''
+      const { done, value } = step
+      if (done) {
+        sawDone = parseSseLine(buffer + decoder.decode())?.done === true
         break
       }
 
-      const chunk = parsed.json
+      buffer += decoder.decode(value, { stream: true })
 
-      /*
-       * ★ 上游可能在**正常流里发错误**（HTTP 200，data 却是 error）：OpenRouter
-       * 额度不够就发 {"error":{...}} —— 以前静默跳过，症状是回答空白且不报错。
-       */
-      if (chunk?.error) {
-        const info = chunk.error
-        const message =
-          typeof info === 'string' ? info : String(info?.message ?? JSON.stringify(info))
-        const code = info?.code !== undefined ? `（code ${info.code}）` : ''
-        throw new Error(`上游在流里返回错误${code}：${message}`)
-      }
+      /* SSE 以空行分隔事件；这里按行处理，最后一行可能不完整，留在 buffer 里 */
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
 
-      const choice = chunk?.choices?.[0]
-      if (chunk?.usage) usage = chunk.usage
-      if (choice?.finish_reason) finishReason = choice.finish_reason
+      for (const line of lines) {
+        const parsed = parseSseLine(line)
+        if (!parsed) continue
+        if (parsed.done) {
+          sawDone = true
+          buffer = ''
+          break
+        }
 
-      const delta = choice?.delta
-      if (!delta) continue
-      if (ttftMs === null) ttftMs = Date.now() - startedAt
+        const chunk = parsed.json
+        if (chunk?.usage) {
+          usage = chunk.usage
+          reportUsage(usage)
+        }
 
-      /* 思考内容：不同厂商字段名不一样 */
-      const reasoningDelta = delta.reasoning_content ?? delta.reasoning
-      if (typeof reasoningDelta === 'string' && reasoningDelta) {
-        reasoning += reasoningDelta
-        onReasoning?.(reasoningDelta)
-      }
+        /*
+         * ★ 上游可能在**正常流里发错误**（HTTP 200，data 却是 error）：OpenRouter
+         * 额度不够就发 {"error":{...}} —— 以前静默跳过，症状是回答空白且不报错。
+         */
+        if (chunk?.error) {
+          const info = chunk.error
+          const message =
+            typeof info === 'string' ? info : String(info?.message ?? JSON.stringify(info))
+          const code = info?.code !== undefined ? `（code ${info.code}）` : ''
+          throw new Error(`上游在流里返回错误${code}：${message}`)
+        }
 
-      if (typeof delta.content === 'string' && delta.content) {
-        content += delta.content
-        onContent?.(delta.content)
-      }
+        const choice = chunk?.choices?.[0]
+        if (choice?.finish_reason) finishReason = choice.finish_reason
 
-      if (Array.isArray(delta.tool_calls)) {
-        for (const call of delta.tool_calls) {
-          const index = typeof call.index === 'number' ? call.index : 0
-          const existing = toolCallMap.get(index) ?? { id: '', name: '', arguments: '' }
-          if (call.id) existing.id = call.id
-          if (call.function?.name) existing.name = call.function.name
-          if (call.function?.arguments) existing.arguments += call.function.arguments
-          toolCallMap.set(index, existing)
+        const delta = choice?.delta
+        if (!delta) continue
+        if (ttftMs === null) ttftMs = Date.now() - startedAt
+
+        /* 思考内容：不同厂商字段名不一样 */
+        const reasoningDelta = delta.reasoning_content ?? delta.reasoning
+        if (typeof reasoningDelta === 'string' && reasoningDelta) {
+          reasoning += reasoningDelta
+          onReasoning?.(reasoningDelta)
+        }
+
+        if (typeof delta.content === 'string' && delta.content) {
+          content += delta.content
+          onContent?.(delta.content)
+        }
+
+        if (Array.isArray(delta.tool_calls)) {
+          for (const call of delta.tool_calls) {
+            const index = typeof call.index === 'number' ? call.index : 0
+            const existing = toolCallMap.get(index) ?? { id: '', name: '', arguments: '' }
+            if (call.id) existing.id = call.id
+            if (call.function?.name) existing.name = call.function.name
+            if (call.function?.arguments) existing.arguments += call.function.arguments
+            toolCallMap.set(index, existing)
+          }
         }
       }
     }
+  } finally {
+    idle.stop()
+    offAbort()
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-
-  offAbort()
-  /*
-   * `reader.cancel()` 会让上面那个 `read()` 立刻 done —— 那**不能当成正常收流结束**，
-   * 否则中断会被当成「上游返回了空内容」报出去。再查一次 signal，把真话抛出来。
-   */
+  // 主动撤流和空闲超时都不算成功。
   if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
   /* 看门狗掐掉的流同样是「被取消的 read」—— 这里把真正的原因报出来 */
   if (idle.timedOut()) throw new Error(idle.message)
@@ -266,19 +267,18 @@ async function chatStreamImpl(options) {
   return { content, reasoning, toolCalls, usage, finishReason, sawDone, ttftMs, latencyMs: Date.now() - startedAt }
 }
 
-/**
- * 对外出口：**记账兜底**（判据在 `token-metrics.autoLog`，这里只管包）。
- * 主对话自己记（`loop-model` 的重试循环知道第几次、发给谁，会传 `accounted: true`）；
- * 压缩 / 场景 / 协作这三条路直接调这里、不经过那个循环 —— 由这层补上，否则它们烧掉的
- * token 在账本上根本不存在。成功与失败都记：失败那次**也是真发出去过**。
- */
+/** 先查预算，再记真实请求；主循环使用 accounted 标志管理重试的记账。 */
 async function chatStream(options) {
+  require('./limits.cjs').enforce(options.emit)
+  const metrics = require('./token-metrics.cjs')
+  let usage = null
   try {
-    const result = await chatStreamImpl(options)
-    require('./token-metrics.cjs').autoLog(options ?? {}, result, null)
+    const result = await chatStreamImpl(options, (reported) => { usage = reported ?? usage })
+    metrics.autoLog(options, result, null)
     return result
   } catch (error) {
-    require('./token-metrics.cjs').autoLog(options ?? {}, null, error)
+    metrics.withReportedUsage(error, usage)
+    metrics.autoLog(options, null, error)
     throw error
   }
 }

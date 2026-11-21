@@ -266,10 +266,19 @@ export async function run() {
   check('★ ask 档 + 上层会问 → 交给上层（不重复拦）', upperAsks === '', upperAsks.slice(0, 80))
   const upperSilent = runShell.networkGuard('curl https://example.com/', { netPolicy: { mode: 'ask' }, shellPolicy: { medium: 'allow', high: 'allow', critical: 'allow' } })
   check('★★ 上层会静默放行时 → 这一层必须拦（否则没人被问就把请求发出去了）', upperSilent.includes('没人被问'), upperSilent.slice(0, 80))
-  /* workdir 显式给 ROOT：这一组不建沙箱（沙箱目录和别的组抢） */
   const echoed = await runShell.run({ command: 'echo net-policy-ok' }, { ...ctx, workdir: ROOT, netPolicy: { mode: 'deny' } })
-  /* ★ 结构化返回（蓝图阶段 A）：正文在 .text 里 */
   check('不涉及网络的命令照旧能跑（别误伤）', echoed.text.includes('net-policy-ok'), echoed.text.slice(0, 60))
+
+  const { execute } = require(join(ROOT, 'electron/core/tools/index.cjs'))
+  const { byName } = require(join(ROOT, 'electron/core/tools/registry.cjs'))
+  for (const [name, args] of [['browse', { url: 'https://example.invalid' }], ['generate_image', { prompt: 'fixture' }],
+    ['run_shell', { command: 'echo fixture' }], ['read_image', { path: 'fixture.png' }]]) {
+    const tool = byName(name)
+    const run = tool.run
+    let invoked = 0
+    tool.run = async () => (++invoked, 'fixture')
+    try { const out = await execute(name, args, { ...ctx, allowNetwork: false, permission: 'ask', confirm: async () => (++invoked, true) }); check(`${name} 禁网时不执行也不询问`, invoked === 0 && String(out).includes('禁止联网')) } finally { tool.run = run }
+  }
 
   group('网络策略 / 读配置失败不能变成放行')
 

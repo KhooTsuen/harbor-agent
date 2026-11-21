@@ -27,12 +27,14 @@ interface Props {
   data: UsageQueryResult
 }
 
-/** 新账本的 byModel → 旧 `UsageBucket` 形状（只为复用 `costLinesOf`，口径不另写一套） */
-function asBuckets(data: UsageQueryResult): Array<UsageBucket & { model: string }> {
-  return Object.keys(data.byModel).map((model) => {
-    const b = data.byModel[model]
+/** 同名模型可能来自不同供应商，保留两者身份再分别折算。 */
+function asBuckets(
+  data: UsageQueryResult,
+): Array<UsageBucket & { model: string; providerId: string }> {
+  return Object.values(data.byProviderModel).map((b) => {
     return {
-      model,
+      providerId: b.providerId,
+      model: b.model,
       prompt: b.prompt,
       completion: b.completion,
       total: b.total,
@@ -95,8 +97,10 @@ export function UsageCost({ data }: Props): React.ReactElement {
           <p className="mt-1 text-2xs leading-relaxed text-fg-tertiary">
             {estimated
               ? '按 config.json 里的单价 × 已记录的 token 推算，**不是账单、不等于实际付款**；高峰/空闲价差可能到一倍。'
-              : '配置里没有单价表，所以只显示 token，不猜金额。'}
-            {unpriced > 0 ? ` 另有 ${unpriced} 个模型没配单价，不含在这个数里。` : ''}
+              : '当前记录没有匹配的供应商与模型单价，只显示 token。'}
+            {estimated && unpriced > 0
+              ? ` 另有 ${unpriced} 组供应商与模型未匹配到单价，不含在估算中。`
+              : ''}
           </p>
         </div>
       </div>

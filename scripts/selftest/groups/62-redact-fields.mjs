@@ -188,8 +188,8 @@ export function runCredentialUpgradeChecks() {
     'utf8',
   )
   check(
-    '★★★ 升级前先留档（`keepCorruptCopy`），留不下就中止 —— 不能在没有退路时重写凭证库',
-    /keepCorruptCopy/.test(src) && /留档失败，已中止升级/.test(src),
+    '升级先写入加密副本，留档失败时中止提交',
+    /try\s*\{\s*writeAtomic\(archived, JSON\.stringify\(next,[^\n]+\n\s*\} catch\s*\{\s*throw new Error\('加密留档失败[^\n]+\n\s*\}\s*deps\.commit\(next\)/.test(src),
   )
   check(
     '★★ 升级是**逐条重加密**（读旧后端 → 写 safeStorage），不是清空重来',

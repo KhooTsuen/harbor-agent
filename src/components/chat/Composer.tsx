@@ -238,8 +238,9 @@ export function Composer({ onFocusRequest }: ComposerProps) {
                 collab={collab}
                 model={model}
                 reasoning={reasoning}
-                onModel={(id) => {
-                  if (activeThreadId) setThreadModel(activeThreadId, id)
+                modelProviderId={thread?.modelProviderId}
+                onModel={(id, providerId) => {
+                  if (activeThreadId) setThreadModel(activeThreadId, id, providerId)
                 }}
                 onReasoning={(level) => {
                   if (activeThreadId) setThreadReasoning(activeThreadId, level)

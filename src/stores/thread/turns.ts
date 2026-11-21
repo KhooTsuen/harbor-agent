@@ -16,6 +16,7 @@ import {
   disposeTurnWatchdog,
   drainQueued,
   endTurnRequest,
+  markTurnDispatched,
   registerTurnWatchdog,
   stopActiveRequest,
   type TurnSetter,
@@ -72,12 +73,7 @@ export async function runElectronTurn(
   } = {},
 ): Promise<void> {
   const seedAnswers = opts.seedAnswers ?? []
-  /* AG-003：用户按下发送的时刻 —— 主进程的 TTFT 等等都是从这一刻开始算的 */
   const requestTime = Date.now()
-  /*
-   * AG-037：同一个时刻也交给性能面板 —— 它要算「首字上屏」，那是渲染层
-   * 自己这一段（IPC + React），主进程测不到。
-   */
   usePerfStore.getState().beginRun(requestTime)
 
   const app = useAppStore.getState()
@@ -85,7 +81,6 @@ export async function runElectronTurn(
   const thread = app.threads.find((t) => t.id === threadId)
   if (!thread) return
   const mode = thread.mode
-
   /* ★ 必须在 addMessage（占位消息）**之前**取：占位一加进去，「已有回答」就变成它自己了 */
   const target = questionTargetOf(thread.messages)
   const seed = seedAnswers.length ? seedAnswers : existingAnswersAfter(thread.messages, target)
@@ -109,12 +104,18 @@ export async function runElectronTurn(
     ...(opts.regeneratedFrom ? { regeneratedFrom: opts.regeneratedFrom } : {}),
   }
   app.addMessage(threadId, placeholder)
-  /* AG-001：以前这里 setThreadStatus('running') —— 渲染层自己宣布「在跑」。现在状态由主进程推。 */
 
-  beginTurnRequest(threadId, requestId)
+  let cancelled = false
+  let cancelPreparation = () => {}
+  const cancellation = new Promise<null>((resolve) => {
+    cancelPreparation = () => {
+      cancelled = true
+      resolve(null)
+    }
+  })
+  beginTurnRequest(threadId, requestId, cancelPreparation)
   set((s) => ({ sendingThreads: [...new Set([...s.sendingThreads, threadId])] }))
 
-  /** 工具调用累积（id -> record） */
   const toolRuns: ToolRunRecord[] = []
   const citations: Message['citations'] = []
   let reasoning = ''
@@ -137,27 +138,27 @@ export async function runElectronTurn(
     useAppStore.getState().threads.find((t) => t.id === threadId)?.messages ?? [],
     placeholder.id,
   )
-  /* ★ 发送前最后一道：把要发的图全部归整一遍（规则见 sendGuard.ts —— 旧会话里的超大图会 400） */
-  const guarded = await guardSendableImages(rawHistory)
-  if (!guarded.ok) {
+  const prepared = await Promise.race([guardSendableImages(rawHistory), cancellation])
+  const guarded = cancelled ? null : prepared
+  if (!guarded || !guarded.ok) {
     /* 这次发送没有真正开始，不能给用户留个永远转圈的占位消息 */
     endTurnRequest(threadId)
-    useAppStore.getState().updateMessage(threadId, placeholder.id, {
-      status: 'error',
-      content: `（发送中止）${guarded.error}`,
-    })
+    patch(
+      guarded
+        ? { status: 'error', content: `（发送中止）${guarded.error}` }
+        : { status: 'sent', content: '（发送前已停止）', interrupted: true },
+    )
     set((s) => ({ sendingThreads: s.sendingThreads.filter((id) => id !== threadId) }))
-    ui.showToast('error', '有图片发不出去', guarded.error)
+    if (guarded) ui.showToast('error', '有图片发不出去', guarded.error)
     return
   }
   const history = guarded.history
 
   let off: () => void = () => {}
   let finished = false
-  /** 最后一个事件类型 —— 收尾时靠它决定线程状态（成功/失败/取消） */
   let lastEventType = 'done'
-  /** 收尾的「为什么」：只有非事件路径才需要显式给（兜底超时 / 发送失败）；空 = 看 lastEventType */
   let finishReason = ''
+  let completed = false
 
   // 独立执行快照兜底 UI 占位消息丢失；落盘实现见 replyPersistence.ts。
   const persistence = createReplyPersistence({
@@ -194,7 +195,7 @@ export async function runElectronTurn(
         logError('turn.persistReply', error)
       }
       drainPendingRegen(threadId)
-      if (lastEventType === 'done' && !finishReason) drainQueued(threadId)
+      if (completed) drainQueued(threadId)
     })
   }
 
@@ -235,7 +236,7 @@ export async function runElectronTurn(
     finish: () => {
       finish()
       /* AG-001：不自己算 success/error/cancelled（主进程已推终态）；这里只管「要不要跑后置任务」 */
-      if (lastEventType === 'done' || lastEventType === '') void runPostTurnTasks(threadId)
+      if (completed) void runPostTurnTasks(threadId)
     },
   }
 
@@ -245,6 +246,10 @@ export async function runElectronTurn(
     watchdog.touch()
     touchOrder(event)
     lastEventType = String(event.type ?? '')
+    if (event.type === 'done') {
+      completed = event.paused !== true && event.exhausted !== true
+      if (!completed) finishReason = 'paused'
+    }
     /* content / reasoning 是累积的，事件本身不带全量，所以状态得跟着更新 */
     const result = handleStreamEvent(event as Record<string, unknown>, streamState)
     if (result.handled) {
@@ -255,7 +260,7 @@ export async function runElectronTurn(
   })
 
   try {
-    /* 拿一次就够了 —— 这段以前把同一个 find 重复调了四次 */
+    markTurnDispatched(requestId)
     const thread = useAppStore.getState().threads.find((t) => t.id === threadId)
     const result = await sendChat(
       buildSendPayload({
@@ -265,7 +270,8 @@ export async function runElectronTurn(
         mode,
         messages: history,
         sessionId: threadId,
-        ...(thread?.model ? { model: thread.model } : {}),
+        model: thread?.model,
+        modelProviderId: thread?.modelProviderId,
         projectId: thread?.projectId,
         temporary: Boolean(thread?.temporary),
         threadSettings: { ...thread?.settings, reasoning: thread?.reasoning },
@@ -291,5 +297,4 @@ export async function runElectronTurn(
     finishReason = 'error'
     finish()
   }
-  /* 成功时不在这里收尾 —— 等 done / aborted / error 事件 */
 }

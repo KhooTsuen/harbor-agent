@@ -60,7 +60,7 @@ export function MainArea({ config, showOnboarding }: MainAreaProps): React.React
         <AppTitleBar onToggleBottomPanel={() => setBottomOpen(!bottomOpen)} />
       </ErrorBoundary>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         {/* 侧栏：进设置时隐藏但不卸载（滚动位置 / 选中文件夹要留着） */}
         <div
           className={cn('shrink-0', settingsOpen && 'hidden')}

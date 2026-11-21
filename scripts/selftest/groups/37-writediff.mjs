@@ -243,4 +243,37 @@ export async function run() {
     'edit_file 的确认也带 diff',
     Array.isArray(seen.find((r) => r.kind === 'write')?.diff?.[0]?.hunks),
   )
+
+  group('写入授权 / 未获批准不读取目标正文或执行快照')
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const { executeToolCalls } = require(join(ROOT, 'electron/core/tool-runner.cjs'))
+  const sandbox = fs.mkdtempSync(join(SANDBOX, 'preview-auth-'))
+  const workdir = join(sandbox, 'workdir')
+  const outside = join(sandbox, 'separate.txt')
+  fs.mkdirSync(workdir)
+  writeFileSync(outside, 'synthetic file', 'utf8')
+  const open = fs.openSync
+  let bodyOpens = 0
+  let snapshots = 0
+  fs.openSync = function (target, ...rest) {
+    if (typeof target === 'string' && path.resolve(target) === outside) bodyOpens += 1
+    return open.call(this, target, ...rest)
+  }
+  try {
+    const args = { path: outside, content: 'updated synthetic file' }
+    const base = { ...ctx, workdir, sessionId: 'preview-auth-fixture' }
+    await executeToolCalls({ toolCalls: [{ id: 'w1', name: 'write_file', arguments: JSON.stringify(args) }],
+      ctx: { ...base, allowTools: false }, options: {}, messages: [], toolRuns: [], emit() {}, turn: 0 })
+    const attempt = await tools.execute('write_file', args, { ...base, confirm: async (request) => {
+      if (request.kind === 'write') check('未授权目标不产生正文差异', request.diff.length === 0)
+      return request.kind === 'write'
+    }, beforeFileWrite: () => { snapshots += 1 } })
+    check('路径许可被拒后未读取正文、未创建写前快照', String(attempt).startsWith('用户拒绝') && bodyOpens === 0 && snapshots === 0)
+    const missing = await tools.execute('write_file', { path: 'no-card.txt', content: 'fixture' }, { ...base, confirm: undefined })
+    check('需要确认但无通道时不写入', String(missing).includes('没有可用的确认界面') && !fs.existsSync(join(workdir, 'no-card.txt')))
+  } finally {
+    fs.openSync = open
+    rmSync(sandbox, { recursive: true, force: true })
+  }
 }

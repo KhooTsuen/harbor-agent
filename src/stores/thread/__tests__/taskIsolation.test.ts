@@ -4,6 +4,7 @@ import { useAppStore } from '@/stores/useAppStore'
 import { useThreadStore } from '@/stores/useThreadStore'
 import { useTaskStore } from '@/stores/useTaskStore'
 import { taskList, taskRecovery } from '@/lib/safetyApi'
+import { loadSession } from '@/lib/backend'
 import type { Message, Thread } from '@/types'
 
 /* ══════════════════════════════════════════════════════════════
@@ -100,10 +101,11 @@ const flush = async (): Promise<void> => {
 
 beforeEach(() => {
   vi.mocked(runElectronTurn).mockClear()
+  vi.mocked(loadSession).mockReset().mockResolvedValue(null)
   vi.mocked(taskList).mockClear()
   vi.mocked(taskRecovery).mockClear()
   useAppStore.getState().resetAll()
-  useThreadStore.setState({ sendingThreads: [], input: '' })
+  useThreadStore.setState({ sendingThreads: [], queuedMessages: {}, input: '' })
   seedTwo()
 })
 
@@ -144,17 +146,84 @@ describe('任务隔离 / 切对话与新建对话都不跑活', () => {
 })
 
 describe('任务隔离 / 恢复必须是显式动作', () => {
-  it('d · resumeTask 是唯一入口：显式调用才发，而且带上 resumeTaskId', async () => {
+  it('冷会话等旧历史读回才开始恢复', async () => {
+    useAppStore.setState({ threads: [thread('t1', []), thread('t2', [])], activeThreadId: 't2' })
+    let resolveDisk!: (value: Awaited<ReturnType<typeof loadSession>>) => void
+    const disk = new Promise<Awaited<ReturnType<typeof loadSession>>>((resolve) => {
+      resolveDisk = resolve
+    })
+    vi.mocked(loadSession).mockReturnValue(disk)
+    const historyAtSend: Message[][] = []
+    vi.mocked(runElectronTurn).mockImplementationOnce(async (id) => {
+      historyAtSend.push(useAppStore.getState().threads.find((t) => t.id === id)!.messages)
+    })
+
+    useThreadStore.getState().resumeTask('task-A1', 't1')
+    expect(loadSession).toHaveBeenCalledWith('t1')
+    expect(calls()).toHaveLength(0)
+    expect(useAppStore.getState().activeThreadId).toBe('t2')
+
+    resolveDisk({
+      meta: {
+        type: 'meta',
+        id: 't1',
+        title: '自检对话',
+        mode: 'pair',
+        model: 'probe',
+        createdAt: 1,
+      },
+      messages: [{ role: 'user', key: 'old', content: '原任务内容', ts: 100 }],
+    })
+    await flush()
+    expect(calls()).toHaveLength(1)
+    expect(calls()[0]?.[3]).toBe('task-A1')
+    expect(historyAtSend[0]?.[0]).toMatchObject({ diskKey: 'old', content: '原任务内容' })
+    expect(idsOf('t1')).toHaveLength(2)
+  })
+
+  it('冷会话无法读回历史时不发送也不切换', async () => {
+    useAppStore.setState({ threads: [thread('t1', []), thread('t2', [])], activeThreadId: 't2' })
+    useThreadStore.getState().resumeTask('task-A1', 't1')
+    await flush()
+    expect(loadSession).toHaveBeenCalledWith('t1')
+    expect(calls()).toHaveLength(0)
+    expect(useAppStore.getState().activeThreadId).toBe('t2')
+  })
+
+  it('d · 当前在 B 时恢复 A，只给 A 发送，且带上 resumeTaskId', async () => {
+    useAppStore.getState().setActiveThread('t2')
     expect(calls().length).toBe(0)
 
-    useThreadStore.getState().resumeTask('task-A1')
+    useThreadStore.getState().resumeTask('task-A1', 't1')
     await flush()
 
     expect(calls().length).toBe(1)
     const call = calls()[0]!
-    expect(call[0]).toBe('t1') // 发在**当前活跃**对话里（任务中心会先切到它自己的会话）
+    expect(call[0]).toBe('t1')
     expect(String(call[1])).toContain('接着做')
     expect(call[3]).toBe('task-A1') // 第 4 参 = resumeTaskId（主进程据此复用原任务）
+    expect(idsOf('t2')).toEqual(['b1'])
+    expect(useAppStore.getState().activeThreadId).toBe('t1')
+  })
+
+  it('关联对话忙时不发、不排队，也不打断当前对话', async () => {
+    useAppStore.getState().setActiveThread('t2')
+    useThreadStore.setState({ sendingThreads: ['t1'] })
+    useThreadStore.getState().resumeTask('task-A1', 't1')
+    await flush()
+    expect(calls()).toHaveLength(0)
+    expect(useThreadStore.getState().queuedMessages).toEqual({})
+    expect(idsOf('t1')).toEqual(['a1', 'a2'])
+    expect(useAppStore.getState().activeThreadId).toBe('t2')
+  })
+
+  it.each(['', 'missing'])('关联对话不可用（%s）时不退回当前对话', async (sessionId) => {
+    useThreadStore.getState().resumeTask('task-A1', sessionId)
+    await flush()
+    expect(calls()).toHaveLength(0)
+    expect(idsOf('t1')).toEqual(['a1', 'a2'])
+    expect(idsOf('t2')).toEqual(['b1'])
+    expect(useAppStore.getState().threads).toHaveLength(2)
   })
 
   it('e · 启动清单（refresh）是纯读：碰了读取 API，但没有生成 / 恢复', async () => {

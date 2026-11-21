@@ -17,6 +17,7 @@ import {
   type RoleValue,
 } from './collabOptions'
 import { ModelColumn, SourceColumn } from './CollabPanels'
+import { configuredModelProviders, providerIssue } from './connectionIssue'
 
 /* ══════════════════════════════════════════════════════════════
    单模型 / 双模型 共用一个面板（2026-10-19 按用户手绘参考图重排）
@@ -44,6 +45,7 @@ function toRole(option: Pickable): RoleValue {
 export function CollabPicker({
   collab,
   model,
+  modelProviderId,
   reasoning,
   onModel,
   onReasoning,
@@ -52,8 +54,9 @@ export function CollabPicker({
 }: {
   collab: CollabValue
   model: string
+  modelProviderId?: string
   reasoning: ReasoningLevel
-  onModel: (id: string) => void
+  onModel: (model: string, providerId: string) => void
   onReasoning: (level: ReasoningLevel) => void
   onChange: (c: { planner?: RoleValue; executor?: RoleValue }) => void
   onClear?: () => void
@@ -65,7 +68,8 @@ export function CollabPicker({
   const [availability, setAvailability] = useState<
     NonNullable<import('@/types/collab').CollabState['connections']>
   >({})
-  const providers = useConfigStore((s) => s.config?.providers ?? [])
+  const config = useConfigStore((s) => s.config)
+  const providers = useMemo(() => config?.providers ?? [], [config?.providers])
   const showToast = useUIStore((s) => s.showToast)
 
   const groups = useMemo(
@@ -91,15 +95,14 @@ export function CollabPicker({
     }
   }, [open, providers])
 
-  /* 每次打开都定位到「当前模型属于哪家」；双模型回到选 A */
+  /* 每次打开都定位到所选连接；连接状态刷新不打断用户浏览。 */
+  const initialProviderId =
+    modelProviderId || groups.find((g) => g.models.includes(model))?.id || groups[0]?.id || ''
   useEffect(() => {
     if (!open) return
-    if (!collab) {
-      setProviderId(groups.find((g) => g.models.includes(model))?.id ?? groups[0]?.id ?? '')
-      return
-    }
-    setChoosing('planner')
-  }, [open, model, collab, groups])
+    if (!collab) setProviderId(initialProviderId)
+    else setChoosing('planner')
+  }, [open, collab, initialProviderId])
 
   const plannerOptions = useMemo(
     () => buildOptions(providers, ROLE_KINDS, matrix, availability, 'planner'),
@@ -119,20 +122,33 @@ export function CollabPicker({
   const activeRole = choosing === 'planner' ? planner : executor
   const otherRole = choosing === 'planner' ? executor : planner
   const activeProvider = groups.find((g) => g.id === providerId) ?? groups[0]
+  const matching = configuredModelProviders(providers, model)
+  const selectedSource = modelProviderId
+    ? (groups.find((group) => group.id === modelProviderId)?.name ?? '所选服务商已移除')
+    : matching.length === 1
+      ? matching[0].name
+      : matching.length > 1
+        ? '未锁定服务商'
+        : ''
+  const selectedId = modelProviderId || (matching.length === 1 ? matching[0].id : '')
 
   /** 右栏要显示的行：双模型 = 全部候选；单模型 = 当前供应商的模型 */
   const rows: Pickable[] = collab
     ? options
-    : (activeProvider?.models ?? []).map((id) => ({
-        key: `${activeProvider?.id}:${id}`,
-        kind: 'openai' as const,
-        providerId: activeProvider?.id ?? '',
-        providerName: activeProvider?.name ?? '',
-        label: id,
-        model: id,
-        disabled: false,
-        reason: '',
-      }))
+    : (activeProvider?.models ?? []).map((id) => {
+        const reason =
+          config && activeProvider ? providerIssue(config, activeProvider.id, id) : null
+        return {
+          key: `${activeProvider?.id}:${id}`,
+          kind: 'openai' as const,
+          providerId: activeProvider?.id ?? '',
+          providerName: activeProvider?.name ?? '',
+          label: id,
+          model: id,
+          disabled: Boolean(reason),
+          reason: reason ?? '',
+        }
+      })
 
   function pickRole(role: Role, option: Pickable): void {
     if (option.disabled || option.key === otherRole?.key) return
@@ -198,7 +214,9 @@ export function CollabPicker({
           <span className="max-w-48 truncate font-medium text-fg-primary">
             {collab
               ? `${planner?.label ?? '模型 A'} / ${executor?.label ?? '模型 B'}`
-              : model || '选择模型'}
+              : model && selectedSource
+                ? `${selectedSource} · ${model}`
+                : model || '选择模型'}
           </span>
           {!collab ? <span className="text-fg-tertiary">{REASONING_LABEL[reasoning]}</span> : null}
           <ChevronDown size={12} className="shrink-0 opacity-60" />
@@ -214,7 +232,7 @@ export function CollabPicker({
           onChoose={setChoosing}
           groups={groups}
           activeId={activeProvider?.id ?? ''}
-          model={model}
+          selectedId={selectedId}
           onProvider={setProviderId}
           modeHint={
             collab ? '切换为单模型' : readiness.ok ? '切换为双模型' : '双模型还差一个可用模型'
@@ -231,13 +249,12 @@ export function CollabPicker({
               : (activeProvider?.name ?? '模型列表')
           }
           rows={rows}
-          activeKey={activeRole?.key}
+          activeKey={collab ? activeRole?.key : selectedId ? `${selectedId}:${model}` : undefined}
           otherKey={otherRole?.key}
-          model={model}
           onPick={(option) => {
             if (collab) pickRole(choosing, option)
             else {
-              onModel(option.model ?? '')
+              onModel(option.model ?? '', option.providerId)
               setOpen(false)
             }
           }}

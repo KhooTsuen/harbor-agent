@@ -74,7 +74,14 @@ export function handleNoticeEvent(event: NoticeEvent): void {
       return
     }
     case 'fallback': {
-      toast('warning', '已换用一个供应商', `原因：${String(event.reason ?? '上一个不可用')}`)
+      const from = typeof event.from === 'string' ? event.from : ''
+      const to = typeof event.to === 'string' ? event.to : ''
+      const change = from && to ? `${from} → ${to}。` : ''
+      toast(
+        'warning',
+        '正在尝试备用供应商',
+        `${change}原因：${String(event.reason ?? '上一个不可用')}`,
+      )
       return
     }
     case 'context_overflow': {

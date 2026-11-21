@@ -28,19 +28,27 @@ const { LEVEL, SCENARIOS, checksOf, reportOf, summarize } = require('./real-expe
 const { judgeC, judgeC1, judgeC2 } = require('./real-experience-scenario-c.cjs')
 
 /* ══════════════════════════════════════════════════════════════
-   场景 A：经验确实改变做法
+   场景 A：同一次失败的建议交付、修复与独立验证
    证据来自 runner 铺好夹具后跑一轮真模型，由内核记账得到
    ══════════════════════════════════════════════════════════════ */
 function judgeA(evidence = {}) {
   const { list, add } = checksOf()
-  const injected = Array.isArray(evidence.injectedIds) ? evidence.injectedIds : []
   const expId = String(evidence.experienceId ?? '')
   const repair = evidence.repair ?? null
   const verifs = Array.isArray(evidence.verificationsBefore) ? evidence.verificationsBefore : []
   const after = Array.isArray(evidence.verificationsAfter) ? evidence.verificationsAfter : []
 
-  /* ① 经验真的进了提示，且 ID 精确对得上（不是「碰巧有一句」） */
-  add('经验进入了本轮提示（ID 精确匹配）', expId !== '' && injected.includes(expId), `注入 ${injected.length} 条`)
+  const failures = Array.isArray(evidence.failures) ? evidence.failures : []
+  const delivery = Array.isArray(evidence.delivery) ? evidence.delivery : []
+  const failure = repair?.toolCallId && failures.find((one) => one.fixToolCallId === repair.toolCallId)
+  const repairAt = failure?.actions?.find((one) => one.toolCallId === repair?.toolCallId)?.at
+  /* 只比较本地交付与修复记账的时间，不推断模型何时决定修复。 */
+  const delivered = Boolean(expId && failure?.failureId && failure.toolCallId && failure.failedAt > 0 && repairAt > 0 && delivery.some((one) =>
+    one.source === 'post_failure' && one.experienceId === expId &&
+    one.failureId === failure.failureId && one.toolCallId === failure.toolCallId &&
+    one.at >= failure.failedAt && one.at <= repairAt,
+  ))
+  add('修复记账前已有同一次失败的经验交付记录', delivered, `交付记录 ${delivery.length} 条`)
   /* ② 模型实际执行了与经验做法对应的动作（repair 是被账本认出来的那个动作） */
   add('账本认出了修复动作（repair 非空）', Boolean(repair) && String(repair.tool ?? '') !== '', String(repair?.tool ?? '(无)'))
   /* ③ 修复与验收是两个不同事件 */

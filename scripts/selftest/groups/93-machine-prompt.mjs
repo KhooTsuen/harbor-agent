@@ -174,6 +174,34 @@ export async function run() {
     system.includes('先看这张图再动手') && system.includes('他以前说过吗'),
   )
 
+  const memory = require(join(ROOT, 'electron/core/memory.cjs'))
+  const experience = require(join(ROOT, 'electron/core/experience-loop.cjs'))
+  const originalMemory = memory.buildPromptSection
+  const originalExperience = experience.sectionFor
+  const queries = []
+  memory.buildPromptSection = ({ query }) => (queries.push(query), '')
+  experience.sectionFor = ({ userText, messageId }) => (queries.push(userText, messageId), '')
+  try {
+    for (const withText of [true, false]) {
+      const history = [
+        { role: 'user', content: '旧问题' },
+        { role: 'user', id: 'latest', content: [
+          ...(withText ? [{ type: 'text', text: '新问题' }] : []),
+          { type: 'image_url', image_url: { url: 'synthetic' } },
+        ] },
+      ]
+      buildPromptContext({
+        config: { assistant: { name: 'Agent' }, tools: { permission: 'ask' } },
+        workdir: SANDBOX, mode: 'pair', history, threadSettings: {}, options: { history },
+      })
+    }
+    check('带图召回使用本轮文字；纯图不复用旧问题，纠正仍对应本轮消息',
+      JSON.stringify(queries) === JSON.stringify(['新问题', '新问题', 'latest', '', '', 'latest']))
+  } finally {
+    memory.buildPromptSection = originalMemory
+    experience.sectionFor = originalExperience
+  }
+
   /* ── CE-009：工具箱地图 ──────────────────────────────────── */
   /*
    * 分组表与导向表是**手写**的（「怎么分组、什么时候用哪把」是人的判断，

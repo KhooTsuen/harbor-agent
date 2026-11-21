@@ -190,6 +190,8 @@ async function spawn({ task, ctx, config: configOverride } = {}) {
   try {
     const result = await runLoop({
       history: [{ role: 'user', content: taskText }],
+      authorizationText: '',
+      delegated: true,
       config: subConfig,
       workdir,
       mode,
@@ -200,7 +202,14 @@ async function spawn({ task, ctx, config: configOverride } = {}) {
       /* ★ 安全红线：需要批准时**由父任务转发给用户本人**（拿父的 confirm），
          绝不「父批过 → 子自动批」—— 那等于给模型一个洗权限的装置。 */
       confirm: ctx?.confirm,
-      threadSettings: { allowWrite: false, useMemory: false, allowTools: true },
+      threadSettings: {
+        allowWrite: false, useMemory: false,
+        allowTools: ctx?.allowTools !== false,
+        allowNetwork: ctx?.allowNetwork !== false,
+      },
+      origin: ctx?.origin,
+      allowBuiltinBrowser: ctx?.allowBuiltinBrowser === true,
+      temporary: ctx?.temporary === true,
       sessionId,
       goal: taskText,
       taskId: child.id,

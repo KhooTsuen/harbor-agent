@@ -58,6 +58,13 @@ function lastUserText(history) {
  * @param {{ foldChars?: number }} [options] `foldChars` = 单轮字符阈值（超过就折叠）
  */
 function windowHistory(rawHistory, limit = currentHistoryLimit(), options = {}) {
+  /* 0 不带旧历史；正常发送仍须保留最后一轮（包括图片与续写所需消息）。 */
+  if (limit === 0) {
+    const list = Array.isArray(rawHistory) ? rawHistory : []
+    let start = list.length - 1
+    while (start >= 0 && list[start]?.role !== 'user') start -= 1
+    return { history: start < 0 ? [] : list.slice(start), omitted: '', lossy: [] }
+  }
   const windowed = takeTurns(rawHistory, limit, {
     minTurns: 1,
     ...(Number(options?.foldChars) > 0 ? { foldChars: Number(options.foldChars) } : {}),

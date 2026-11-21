@@ -19,6 +19,7 @@ vi.mock('@/lib/checkpointRollbackApi', async (importOriginal) => {
   return (await import('./rollbackHarness')).rollbackApiMock(actual)
 })
 
+import type { RollbackResult } from '@/lib/checkpointRollbackApi'
 import { useAppStore } from '@/stores/useAppStore'
 import { useTaskStore } from '@/stores/useTaskStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -154,12 +155,28 @@ describe('两步确认', () => {
   })
 
   it('预览算不出来 → 只报错，不弹确认框（不能让用户确认一个算不出来的操作）', async () => {
-    harness.preview = { ok: false, error: '这条任务还没有检查点' }
+    /* 夹具替换的是包装后的 rollbackPreview，不是原始 IPC 回执。 */
+    harness.preview = {
+      ok: false,
+      error: '这条任务还没有检查点',
+      restored: [],
+      removed: [],
+      failed: [],
+      skipped: [],
+      changesets: [],
+    } satisfies RollbackResult
     await draw()
     await pickCheckpoint(0)
-    await until(() => useUIStore.getState().toasts.length > 0)
-    expect(useUIStore.getState().permission).toBeNull()
-    expect(useUIStore.getState().toasts.at(-1)?.title).toBe('撤不了')
+
+    const { permission, toasts } = useUIStore.getState()
+    expect(permission).toBeNull()
+    expect(toasts.at(-1)).toMatchObject({
+      kind: 'error',
+      title: '撤不了',
+      description: '这条任务还没有检查点',
+    })
+    expect(harness.applied).toHaveLength(0)
+    expect(useTaskStore.getState().lastRollback).toBeNull()
   })
 })
 

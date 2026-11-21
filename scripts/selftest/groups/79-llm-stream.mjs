@@ -27,7 +27,7 @@ export async function run() {
   const originalFetch = globalThis.fetch
 
   /** 造一个假的 SSE 响应（把若干 data 行当一个流吐出来） */
-  function fakeStream(lines) {
+  function fakeStream(lines, close = true) {
     return {
       ok: true,
       status: 200,
@@ -35,7 +35,7 @@ export async function run() {
         start(controller) {
           const encoder = new TextEncoder()
           for (const line of lines) controller.enqueue(encoder.encode(`${line}\n\n`))
-          controller.close()
+          if (close) controller.close()
         },
       }),
     }
@@ -55,6 +55,14 @@ export async function run() {
     check('常规流照旧能解析出内容', ok.content === '你', ok.content)
     check('保活注释 `: OPENROUTER PROCESSING` 被忽略（不报错）', true)
     check('硅基流动的 reasoning_content 能读出来', ok.reasoning === '想', ok.reasoning)
+
+    globalThis.fetch = async () => fakeStream([
+      'data: {"choices":[{"delta":{"content":"完成"},"finish_reason":"stop"}]}',
+      'data: [DONE]',
+    ], false)
+    const pendingConnection = await llm.chatStream({ baseUrl: 'https://x/y', model: 'm', messages: [], idleTimeoutMs: 150 })
+    check('收到终帧后不等上游关闭连接', pendingConnection.sawDone && pendingConnection.content === '完成')
+
 
     /* ② ★ 流里的错误必须抛出来 */
     globalThis.fetch = async () =>

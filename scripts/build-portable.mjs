@@ -25,10 +25,17 @@ import {
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { copyProdDeps, copyNativeDeps } from './prod-deps.mjs'
+import { buildCandidateFrontend, reserveCandidate } from './portable-candidate.mjs'
+import { releaseSource, verifyCandidate, verifyReleaseDirectory, writeBuildInfo } from './portable-build-info.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 /* 产出的目录名与 exe 名跟着产品名走（Harbor）—— 见 package.json 的 build.productName */
-const OUT = join(ROOT, 'dist-portable', 'Harbor')
+const args = process.argv.slice(2)
+const candidate = args.length === 1 && args[0] === '--candidate'
+const release = args.length === 1 && args[0] === '--release'
+const isolated = candidate || release
+if (args.length && !isolated) throw new Error('用法：node scripts/build-portable.mjs [--candidate | --release]')
+const OUT = isolated ? reserveCandidate(ROOT) : join(ROOT, 'dist-portable', 'Harbor')
 const APP_OUT = join(OUT, 'resources', 'app')
 const STAGE = join(ROOT, 'dist-portable', '.data-stage')
 const ELECTRON_DIST = join(ROOT, 'node_modules', 'electron', 'dist')
@@ -145,7 +152,7 @@ function copyRuntime() {
 function copyApp() {
   mkdirSync(APP_OUT, { recursive: true })
 
-  cpSync(join(ROOT, 'dist'), join(APP_OUT, 'dist'), { recursive: true })
+  if (!isolated) cpSync(join(ROOT, 'dist'), join(APP_OUT, 'dist'), { recursive: true })
   cpSync(join(ROOT, 'electron'), join(APP_OUT, 'electron'), { recursive: true })
   if (existsSync(join(ROOT, 'build'))) {
     cpSync(join(ROOT, 'build'), join(APP_OUT, 'build'), { recursive: true })
@@ -173,48 +180,6 @@ function copyApp() {
 
 /* 拷贝主进程依赖的两个函数（copyProdDeps / copyNativeDeps）搬到了 ./prod-deps.mjs ——
    加完它们这个文件就 339 行，破了 300 行硬约束；这两块又是同一件事的两半，放一起才看得出关系。 */
-
-/* ── 4. 构建清单（build-info.json）────────────────────── */
-
-/** 读某个 package.json 的 version；读不到（没装 / 坏了）返回 null —— 清单不该让打包失败 */
-function readVersion(...seg) {
-  try {
-    return JSON.parse(readFileSync(join(...seg), 'utf8')).version ?? null
-  } catch {
-    return null
-  }
-}
-
-/** 读 git commit；读不到（没 init git / 没装 git）返回 null，**不因此让打包失败** */
-function readGitCommit() {
-  try {
-    const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8', timeout: 5000 })
-    const out = String(r.stdout ?? '').trim()
-    return r.status === 0 && /^[0-9a-f]{7,40}$/i.test(out) ? out : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * 写「这份便携版是怎么来的」（构建产物，不进仓库）：光问版本号答不出 Electron / node-pty / commit。
- * node-pty 1.x 是 N-API 预编译包，**没有数字 ABI**：有本平台产物才记 'napi'。
- */
-function writeBuildInfo() {
-  const at = `${process.platform}-${process.arch}`
-  const info = {
-    version: readVersion(ROOT, 'package.json'),
-    platform: process.platform,
-    arch: process.arch,
-    electronVersion: readVersion(ROOT, 'node_modules', 'electron', 'package.json'),
-    nodePtyAbi: existsSync(join(ROOT, 'node_modules', 'node-pty', 'prebuilds', at)) ? 'napi' : null,
-    buildTime: new Date().toISOString(),
-    gitCommit: readGitCommit(),
-  }
-  const file = join(APP_OUT, 'build-info.json')
-  writeFileSync(file, JSON.stringify(info, null, 2), 'utf8')
-  return file
-}
 
 /* ── 5. 自检 ───────────────────────────────────────────── */
 
@@ -267,24 +232,31 @@ function copyEdgeExt() {
 /* ── 主流程 ───────────────────────────────────────────── */
 
 async function main() {
-  console.log('\n打包便携版...\n')
-
-  assertNotRunning()
-  prepareOut()
+  console.log(isolated ? `\n打包隔离${release ? '发布' : '候选'}版：${OUT}\n` : '\n打包便携版...\n')
+  let revision = null
+  if (release && (process.platform !== 'win32' || process.arch !== 'x64')) throw new Error('发布构建必须在 Windows x64 执行')
+  const source = release ? releaseSource(ROOT, JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version) : null
+  if (isolated) revision = await buildCandidateFrontend(ROOT, APP_OUT)
+  else {
+    assertNotRunning()
+    prepareOut()
+  }
   copyRuntime()
   copyApp()
   copyNativeDeps(ROOT, APP_OUT, step)
   copyProdDeps(ROOT, APP_OUT, step)
   copyDocs()
-  copyEdgeExt()
-  writeBuildInfo()
+  if (!isolated) copyEdgeExt()
+  writeBuildInfo(ROOT, OUT, { candidate: candidate ? revision : null, release: source })
   verify()
+  if (candidate) step(`已复核 ${verifyCandidate(OUT)} 个关键文件的 SHA-256（未启动应用）`)
+  if (source) step(`已复核 ${verifyReleaseDirectory(OUT, source)} 个文件；压包：npm run release:zip -- "${OUT}"`)
 
   const files = readdirSync(OUT)
   console.log(`\n  ✅ 打包完成：${OUT}`)
   console.log(`     顶层内容：${files.slice(0, 6).join('  ')}${files.length > 6 ? ' …' : ''}`)
   console.log('\n  整个文件夹可以搬到任何地方，删掉即卸载。')
-  console.log('  数据在 data/ 里，重新打包不会丢。\n')
+  console.log(isolated ? '  独立包仅含程序，不包含既有运行数据。\n' : '  数据在 data/ 里，重新打包不会丢。\n')
 }
 
 main().catch((error) => {

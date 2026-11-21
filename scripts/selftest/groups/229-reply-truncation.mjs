@@ -1,16 +1,10 @@
 /**
  * 自检 / 229 —— 最终回复被截断：识别、续写、不重跑工具
  *
- * 2026-11-08 假上游实测三种结束方式：
- *   · 正常 stop       → 306 字完整 | 用户看到「完成」        | 落盘完整
- *   · finish=length   → 150 字丢一半 | 用户只看到会消失的 toast | 落盘当成完整
- *   · 中途断流（无收尾）→ 120 字      | **什么提示都没有**      | 落盘当成完整
- *
- * 正文没丢（`loop-transcript.soFar()` 保住了），丢的是**「这条没写完」这个事实**。
- * 钉三件事：① 判据分得开 ② 续写请求体里没有 tools（不可能重跑工具）③ 拼接不重复。
+ * 用假上游验证正常结束、截断和断流，确保续写不重新执行工具且正文不重复。
+ * 无法续写时继续标记不完整，用户停止时不再发请求。
  * ⚠️ 全走假上游（`globalThis.fetch`），不联网、不碰真实会话。
  */
-
 import { check, group } from '../harness.mjs'
 import { ROOT, SANDBOX, join, require, mkdirSync } from '../env.mjs'
 
@@ -236,31 +230,37 @@ export async function run() {
       JSON.stringify(endless.truncated),
     )
 
-    /* ⑤ 用户主动中止 → 绝不续写 */
-    play([[delta('一半就停。')]])
-    const controller = new AbortController()
-    const stopping = loopCore.run({
-      config: base,
-      workdir: SANDBOX,
-      mode: 'pair',
-      signal: controller.signal,
-      emit: () => {},
-      confirm: async () => true,
-      history: [{ role: 'user', content: '写' }],
-      goal: '写',
-      sessionId: 'sess_selftest_trunc',
-      traceId: 'req_selftest_trunc_abort',
+    play([[delta(FIRST), finish('length'), DONE], [finish('stop'), DONE]])
+    const empty = await runOnce('empty_continuation')
+    check('续写为空：保留截断且不重复正文', empty.truncated === 'length' && empty.content === FIRST)
+    const failed = await replyContinue.completeReply({
+      result: { content: FIRST, finishReason: 'length' }, messages: [], baseArgs: {},
+      callModel: async () => { throw new Error('fixture') },
     })
-    controller.abort()
-    let abortErr = null
-    try {
-      const out = await stopping
-      if (out?.taskId) created.push(out.taskId)
-    } catch (error) {
-      abortErr = error?.name ?? 'other'
+    check('续写报错后不能清除截断', failed.cut && failed.reason === 'length' && failed.text === FIRST)
+
+    const controller = new AbortController()
+    const sessionId = 'sess_selftest_trunc_abort'
+    let requests = 0
+    let taskId = '', changeSetId = '', received = ''
+    globalThis.fetch = async () => {
+      if (++requests === 1) return sse([delta(FIRST), finish('length'), DONE])
+      controller.abort()
+      throw new DOMException('fixture abort', 'AbortError')
     }
-    check('★★ 用户按停 → 抛中止错误（不是「模型失败」）', abortErr === 'AbortError', String(abortErr))
-    check('★★ 用户按停后一次续写请求都不发（他要停，你接着写是抗命）', calls.length <= 1, `${calls.length} 次`)
+    const aborted = await loopCore.run({
+      config: base, workdir: SANDBOX, mode: 'pair', sessionId, signal: controller.signal,
+      history: [{ role: 'user', content: '写' }], goal: '写', confirm: async () => true,
+      emit: (event) => {
+        if (event.type === 'task') ({ taskId, changeSetId } = event)
+        if (event.type === 'content') received += event.text
+      },
+    }).then(() => '', (error) => error.name)
+    if (taskId) created.push(taskId)
+    const transaction = require(join(ROOT, 'electron/core/changeset.cjs')).get(changeSetId)
+    check('续写发起后停止：传播取消，不再发请求', aborted === 'AbortError' && requests === 2)
+    check('停止后已收到正文保留，任务可恢复且事务未提交', received === FIRST &&
+      taskCore.get(taskId)?.status === 'paused' && transaction?.status === 'open')
   } finally {
     globalThis.fetch = realFetch
     /* 收尾：把这一组建的任务删干净（见 env.mjs 的 disposeTasks 说明） */
@@ -292,7 +292,6 @@ export async function run() {
   )
   check(
     '★ 界面有一句说明（不然用户以为模型就写了这么多）',
-    /* 2026-11-08：那句说明搬到了 message/ReplyNotes.tsx（MessageItem 撞 300 行红线） */
     /truncated/.test(read('src/components/chat/message/ReplyNotes.tsx')),
   )
   check('★ 导出也带上（读文件的人不该以为那是全篇）', /message\.truncated/.test(read('src/lib/export.ts')))

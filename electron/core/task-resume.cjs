@@ -18,6 +18,7 @@
  */
 
 const fs = require('node:fs')
+const path = require('node:path')
 const taskCore = require('./task.cjs')
 /* P0-3：归属判定只有一处（哪条接回 / 新建）—— 这里只借它，不再自己判一遍 */
 const attribution = require('./task-attribution.cjs')
@@ -43,7 +44,7 @@ function canResume(taskId) {
 
 /**
  * 把任务改回 running 并返回它自己（**不新建**）。
- * 状态不对（已完成 / 不存在）时返回 null，交给调用方新建一条。
+ * 状态不对（已完成 / 不存在）时返回 null，由调用方报告不能继续。
  *
  * AG-012：顺手记 `resumeCount` —— 恢复过几次，重启清单里给用户看。
  */
@@ -64,9 +65,8 @@ function reopen(taskId) {
 /**
  * 恢复前检查环境：任务停住之后，它改过的文件有没有被别再动过。
  *
- * 判据是 mtime **晚于任务的 `updatedAt`** —— 任务一旦暂停就不再更新，
- * 所以「比它还新」就等于「Agent 撒手之后有人动过」。
- * 直接接着做可能基于过时的假设（比如那段代码已经被改掉了）。
+ * 已暂停任务用暂停时间；启动清扫把最后一次已知执行时间保存在该字段。
+ * 老任务若没有这个字段，则用原有更新时间判断。
  *
  * 文件不存在 / 读不到也算「变了」—— 那更得让模型先看一眼。
  */
@@ -75,10 +75,16 @@ function checkEnvironment(taskId) {
   if (!task) return { ok: false, changed: [], shells: 0 }
   const changed = []
   for (const item of task.changedFiles ?? []) {
-    const file = String(item?.path ?? '')
-    if (!file) continue
+    const stored = String(item?.path ?? '')
+    if (!stored) continue
+    if (!path.isAbsolute(stored) && !task.workdir) {
+      changed.push(stored)
+      continue
+    }
+    const file = path.isAbsolute(stored) ? stored : path.resolve(task.workdir, stored)
     try {
-      if (fs.statSync(file).mtimeMs > (task.updatedAt ?? 0) + MTIME_SLACK_MS) changed.push(file)
+      const base = Number((task.status === 'paused' && task.pausedAt) || task.updatedAt)
+      if (!(base > 0) || fs.statSync(file).mtimeMs > base + MTIME_SLACK_MS) changed.push(file)
     } catch {
       changed.push(file)
     }
@@ -94,7 +100,31 @@ function checkEnvironment(taskId) {
   const shells = (Array.isArray(task.steps) ? task.steps : []).filter(
     (step) => step?.tool === 'run_shell' && step?.ok !== false,
   ).length
-  return { ok: true, changed, shells }
+  return { ok: true, changed: [...new Set(changed)], shells }
+}
+
+/** 恢复沿用原任务目录和模式。协作断点缺少可安全复用的编排状态。
+ * @param {object} task
+ * @param {{ workdir?: string, mode?: string, collaborative?: boolean }} [options]
+ */
+function assertEnvironmentMatches(task, { workdir, mode, collaborative } = {}) {
+  const workdirKey = (dir) => {
+    const normalized = path.resolve(dir)
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  }
+  if (task?.workdir && (!workdir || workdirKey(task.workdir) !== workdirKey(workdir))) {
+    throw new Error('工作目录已与原任务不同。请切回原工作目录再继续；任务未恢复。')
+  }
+  if (collaborative || /^监督执行记录\r?\n/.test(task?.result ?? '')) {
+    throw new Error('不能自动恢复协作任务：无法可靠还原原有编排。请核对已有成果后发起新任务；原任务未改变。')
+  }
+  // 普通 loop 会建立关联事务，协作父任务不会。pair 同时被两种路径使用，不能仅凭它判断。
+  if (task?.mode === 'pair' && !require('./changeset.cjs').list({ taskId: task.id, sessionId: task.sessionId, limit: 1 }).length) {
+    throw new Error('无法确认原任务是普通执行还是协作执行，未自动恢复。请先查看已有成果。')
+  }
+  if (task?.mode && mode && task.mode !== mode) {
+    throw new Error('当前执行模式与原任务不同。请切回原模式再继续；任务未恢复。')
+  }
 }
 
 /**
@@ -167,6 +197,7 @@ function openForRun({
   budgetCarry = null,
   ...options
 }) {
+  if (resumeTaskId && regenerateFrom) throw new Error('不能同时继续任务和重新生成。没有新建任务。')
   const decision =
     decided ??
     attribution.decide({
@@ -184,6 +215,7 @@ function openForRun({
   if (decision.kind === 'resume' && !regenerateFrom) {
     const reopened = reopen(decision.taskId)
     if (reopened) return reopened
+    throw new Error('任务状态已变化，未能继续。请刷新任务列表。')
   }
 
   /* AG-027：不传 title —— 让 create 从 goal 提炼（聊天句 ≠ 任务名） */
@@ -203,4 +235,4 @@ function openForRun({
   })
 }
 
-module.exports = { canResume, reopen, checkEnvironment, resumeNotesOf, openForRun, activeForSession, RESUMABLE }
+module.exports = { canResume, reopen, checkEnvironment, assertEnvironmentMatches, resumeNotesOf, openForRun, activeForSession, RESUMABLE }

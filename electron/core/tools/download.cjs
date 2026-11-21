@@ -35,6 +35,7 @@ function human(bytes) {
 
 module.exports = {
   name: 'download',
+  network: true,
   description:
     '把 http/https 上的文件下载到工作目录（图片、压缩包、数据集等）。支持并行分段与断点续传；' +
     '单个文件上限 2GB。网页正文用 browse，不要用这个。',

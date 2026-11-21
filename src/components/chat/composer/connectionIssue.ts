@@ -1,19 +1,35 @@
 import type { AppConfig } from '@/types/backend'
 import type { Thread } from '@/types'
 
-function providerIssue(config: AppConfig, providerId: string, model?: string): string | null {
+export function providerIssue(
+  config: AppConfig,
+  providerId: string,
+  model?: string,
+): string | null {
   const provider = config.providers.find((item) => item.id === providerId)
   if (!provider) return '所选模型的连接已删除，请重新选择模型'
   if (!provider.enabled) return `${provider.name} 尚未启用`
   if (provider.kind !== 'codex-cli' && !provider.hasKey) return `${provider.name} 尚未配置 API Key`
+  if (provider.kind !== 'codex-cli' && !provider.baseUrl?.trim())
+    return `${provider.name} 尚未配置接口地址`
   if (model && !provider.models.includes(model)) return `${provider.name} 不再提供所选模型`
   return null
+}
+
+export function configuredModelProviders(providers: AppConfig['providers'], model: string) {
+  return providers.filter(
+    (item) =>
+      item.enabled &&
+      (item.kind === 'codex-cli' || (item.hasKey && item.baseUrl?.trim())) &&
+      (!item.models.length || item.models.includes(model)),
+  )
 }
 
 export function connectionIssue(
   config: AppConfig | null,
   model: string,
   collab: Thread['collab'] | null,
+  modelProviderId?: string,
 ): string | null {
   if (!config) return '连接配置尚未载入，请打开模型设置检查'
   if (collab) {
@@ -27,9 +43,9 @@ export function connectionIssue(
     return null
   }
   if (!model) return '尚未选择模型'
+  if (modelProviderId) return providerIssue(config, modelProviderId, model)
   const matching = config.providers.filter((item) => item.models.includes(model))
-  const ready = matching.find((item) => item.enabled && (item.kind === 'codex-cli' || item.hasKey))
-  if (ready) return null
+  if (configuredModelProviders(config.providers, model).length) return null
   const provider = matching[0]
   return provider ? providerIssue(config, provider.id, model) : '所选模型没有可用连接'
 }

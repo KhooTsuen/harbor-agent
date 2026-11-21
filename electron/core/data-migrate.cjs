@@ -17,7 +17,7 @@
  * 现在的一致性靠**证据**，不靠「我卡住了谁」：
  *   a. 纯缓存目录不复制（可重建 + 正在被写，搬过去必然是半旧的）
  *   b. 复制完对**每一个文件**算 SHA-256 与源比（`data-migrate-verify.cjs`）
- *   c. 复制前后各拍一次源快照，差异如实报出来（诊断用，不当成功）
+ *   c. 校验前后检查源快照，用户文件新增、删除或改动时不切指针
  *   d. 校验不过 → **只重拷那几个文件**再验一次（最多 2 轮，日志追加这类抖动
  *      靠它收敛）；还不过 → 不切指针，旧数据一个字节没动
  *
@@ -186,8 +186,8 @@ async function migrate(input) {
       from: src,
       to: dst,
       detail: verified,
-      /* 在这期间动过的文件 —— 用户拿它判断是不是自己还开着什么在写 */
-      concurrentChanges: moved.slice(0, 20),
+      /* 校验期间才发生的变更不一定在复制后的快照里。 */
+      concurrentChanges: verified.sourceChanges ?? moved.slice(0, 20),
     })
   }
 

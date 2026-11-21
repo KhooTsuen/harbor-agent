@@ -29,7 +29,7 @@ class PermissionRequiredError extends Error {
  *
  * @param {string} input
  * @param {string} workdir
- * @param {{ sessionId?: string, threadId?: string, approvedPaths?: string[] }} [ctx]
+ * @param {{ sessionId?: string, threadId?: string, approvedPaths?: string[], approvedWriteTarget?: string, consumeOnce?: boolean }} [ctx]
  */
 function resolvePath(input, workdir, ctx) {
   if (!input) throw new Error('缺少路径参数')
@@ -49,10 +49,15 @@ function resolvePath(input, workdir, ctx) {
      * 名单由 `tools/permission.cjs` 在重试前后成对加删，这里只负责透传。
      */
     approvedPaths: ctx?.approvedPaths,
+    consumeOnce: ctx?.consumeOnce,
   })
 
   if (!decision.ok) {
     throw new PermissionRequiredError(absolute, decision.reason, decision.sensitive)
+  }
+
+  if (ctx?.approvedWriteTarget && !require('../capability-rules.cjs').pathsEqual(ctx.approvedWriteTarget, decision.absolute)) {
+    throw new Error('文件目标在批准后已变化；未执行写入')
   }
 
   /* 用 realpath 之后的结果继续操作 —— 防止「先过检查、后换软链接」那条路 */
@@ -66,10 +71,11 @@ function resolvePath(input, workdir, ctx) {
  * 写失败、事务没开、文件太大，都不应该让写入本身失败，
  * 所以这里吞掉异常，只记一条日志。
  *
- * @param {{ changeSetId?: string, log?: object }} ctx
+ * @param {{ changeSetId?: string, log?: object, beforeFileWrite?: (file: string) => void }} ctx
  * @param {string} file 已解析过的绝对路径
  */
 function snapshotBefore(ctx, file) {
+  ctx?.beforeFileWrite?.(file)
   if (!ctx?.changeSetId) return
   try {
     require('../changeset.cjs').record(ctx.changeSetId, file)

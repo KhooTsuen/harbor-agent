@@ -4,7 +4,7 @@ import { useAppStore } from '@/stores/useAppStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { saveText, copyDiagnostics, saveDiagnostics, pickJsonFile } from '@/lib/backend'
 import { migrateImport } from '@/lib/migrations'
-import { threadToMarkdown } from '@/lib/export'
+import { findSecretLikeValue, saveThreadMarkdown, scrubForExport } from '@/lib/dataPortExport'
 import { resetAllSettings } from '@/lib/resetAllSettings'
 import { Button } from '@/components/ui/Button'
 import { Row, SectionTitle } from '../parts'
@@ -63,7 +63,7 @@ export function DataTab() {
 
   async function exportCurrentThread(): Promise<void> {
     if (!activeThread) return
-    const result = await saveText(`${activeThread.title}.md`, threadToMarkdown(activeThread))
+    const result = await saveThreadMarkdown(activeThread)
     if (result.ok) showToast('success', '已导出', result.path ?? '')
     else if (!result.canceled) showToast('error', '导出失败', result.error)
   }
@@ -74,7 +74,12 @@ export function DataTab() {
       version: 1,
       threads,
     }
-    const result = await saveText('harbor-export.json', JSON.stringify(payload, null, 2))
+    const { value } = scrubForExport(payload)
+    if (findSecretLikeValue(value)) {
+      showToast('error', '导出失败', '内容仍含疑似凭证，未写入文件')
+      return
+    }
+    const result = await saveText('harbor-export.json', JSON.stringify(value, null, 2))
     if (result.ok) showToast('success', '已导出', result.path ?? '')
     else if (!result.canceled) showToast('error', '导出失败', result.error)
   }
@@ -205,7 +210,7 @@ export function DataTab() {
 
       <Row
         label="导出诊断信息"
-        hint="把版本、配置、日志和会话结构打包；会自动遮盖疑似密钥，分享前仍建议检查内容"
+        hint="导出版本、配置、日志计数和会话结构，不含消息正文或日志原文；分享前请检查内容"
       >
         <div className="flex gap-2">
           <Button

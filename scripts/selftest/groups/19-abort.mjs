@@ -187,7 +187,7 @@ export async function run() {
 
   /* ── LLM 流式：fetch 带了 signal 也拦不住已经在等的 reader.read() ── */
   const llmSrc = readCore('electron/core/llm.cjs')
-  check('llm 流式循环里每圈查 abort', llmSrc.includes('if (signal?.aborted) {'))
+  check('llm 流式循环里每圈查 abort', /while \(!sawDone\) \{\s*if \(signal\?\.aborted\) throw/.test(llmSrc))
   check(
     'llm 中断时主动 cancel 掉流（否则要等上游发下一个 chunk）',
     llmSrc.includes('void reader.cancel().catch(() => {})'),
@@ -205,7 +205,7 @@ export async function run() {
       return llmSrc.slice(Math.max(0, at - 260), at).includes('signal?.aborted')
     })(),
   )
-  check('llm 正常结束时会摘掉监听', (llmSrc.match(/offAbort\(\)/g) ?? []).length >= 2)
+  check('llm 成功和失败都摘掉监听', /finally \{\s*idle\.stop\(\)\s*offAbort\(\)/.test(llmSrc))
 
   /* ── ★ 直接调 executeToolCalls：signal 已断时必须一个工具都不发起 ── */
   const loopTools = require(join(ROOT, 'electron/core/loop-tools.cjs'))

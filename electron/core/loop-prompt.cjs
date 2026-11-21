@@ -39,6 +39,7 @@ const taskNotes = require('./task-notes.cjs')
 const taskHint = require('./task-hint.cjs')
 /* 2026-10-21：用户当前在看的网页 —— 只读一个槽，不进对话流 */
 const pageCtx = require('./page-context-slot.cjs')
+const { textOf } = require('./message-text.cjs')
 
 /* ══════════════════════════════════════════════════════════
    系统提示词
@@ -94,12 +95,10 @@ function buildPromptContext({ config, workdir, mode, history, threadSettings, op
   /* AG-037：这段（提示词拼装 + 记忆召回 + 项目说明）自己计时，循环那边只管编排 */
   const startedAt = Date.now()
   const traceId = String(options?.traceId || options?.taskId || '')
-  /* 这轮用户说了什么 —— 模板匹配 / 记忆召回的查询词共用 */
-  /* 这轮用户说了什么 —— 模板匹配 / 记忆召回共用；`id` 只给纠正去重（反例 4） */
+  /* 只用最后一条用户消息：带图时取文字，纯图时不回退到旧请求。 */
   const historyList = options?.history ?? history ?? []
-  const lastUserMsg =
-    [...historyList].reverse().find((m) => m?.role === 'user' && typeof m.content === 'string' && m.content.trim()) ?? null
-  const lastUserText = String(lastUserMsg?.content ?? '')
+  const lastUserMsg = historyList.findLast((m) => m?.role === 'user')
+  const lastUserText = textOf(lastUserMsg?.content)
   const lastUserMsgId = typeof lastUserMsg?.id === 'string' ? lastUserMsg.id : ''
   /* 他这轮说「你问我几个问题」→ 当场解除静音（AG-053 批④）：界面那个按钮就是把这句填进输入框。
      静音是一次性的、不写盘；判断只能一处（与工具侧 ask_user 读同一份）→ clarify-turn.cjs。 */
@@ -118,12 +117,11 @@ function buildPromptContext({ config, workdir, mode, history, threadSettings, op
   let memorySection = ''
   try {
     if (threadSettings.useMemory !== false) memory.ensureMigrated()
-    const lastUser = [...(options.history ?? [])].reverse().find((m) => m.role === 'user')
     memorySection =
       threadSettings.useMemory === false
         ? ''
         : memory.buildPromptSection({
-            query: typeof lastUser?.content === 'string' ? lastUser.content : '',
+            query: lastUserText,
             projectId: options.projectId ?? '',
             /* 会话私有记忆只在本会话注入（SEC-065）——没有 sessionId 就一条都不注入 */
             sessionId: options.sessionId ?? '',
@@ -158,7 +156,7 @@ function buildPromptContext({ config, workdir, mode, history, threadSettings, op
    * 否则 A 那句「你是只读规划者，没有写文件能力」会作为会话 topic 落盘，
    * 被随后执行的 B 读回去 → B 只读不写，最后报「没有改动文件」（2026-10-20 真机）。
    */
-  const subStep = options.collabSubStep === true
+  const subStep = options.collabSubStep === true || options.delegated === true
   if (options.sessionId && !subStep) {
     try {
       state = sessionCore.load(options.sessionId)?.state ?? null
@@ -220,7 +218,6 @@ function buildPromptContext({ config, workdir, mode, history, threadSettings, op
     relevantMemory: assembled.systemContext.memory,
     /* 已验证的经验：命中才出现（空串时这一层不进提示） */
     relevantExperience: experienceSection,
-    projectInstructions: assembled.systemContext.project,
     /* 技能与工具清单：模型得看得到「手边有什么」；
        钉住的那个技能把**正文**也放进来（见 skill-pin.cjs），否则「钉」等于没钉 */
     skills: [skillSection, skillPin.promptSection(threadSettings)].filter(Boolean).join('\n\n'),
@@ -282,7 +279,8 @@ function buildPromptContext({ config, workdir, mode, history, threadSettings, op
     : custom
       ? [{ role: 'system', content: custom }]
       : []
-  const messages = [...head, ...assembled.messages, ...(variable ? [variable] : [])]
+  const reference = project.referenceMessages(assembled.systemContext.project)
+  const messages = [...head, ...reference, ...assembled.messages, ...(variable ? [variable] : [])]
   if (options.sessionId && !subStep) {
     try {
       sessionCore.appendState(options.sessionId, state)

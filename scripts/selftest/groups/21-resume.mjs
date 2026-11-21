@@ -1,6 +1,6 @@
 import { join, require, ROOT, SANDBOX } from '../env.mjs'
 import { check, group } from '../harness.mjs'
-import { readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 
 /* ══════════════════════════════════════════════════════════════
    AG-011：Pause / Resume
@@ -56,7 +56,7 @@ export async function run() {
 
   /* ── openForRun：带 resumeTaskId 就复用 ───────────────── */
   taskCore.update(task.id, { status: 'paused' })
-  const resumed = taskResume.openForRun({ resumeTaskId: task.id, goal: 'x', sessionId: 's' })
+  const resumed = taskResume.openForRun({ resumeTaskId: task.id, goal: 'x', sessionId: task.sessionId })
   check('★ openForRun 带 id 时复用原任务', resumed.id === task.id)
   check('复用后状态是 running', taskCore.get(task.id)?.status === 'running')
 
@@ -65,9 +65,16 @@ export async function run() {
   check('不带 id 时新建一条', fresh.id !== task.id)
   check('新建的任务是 running', fresh.status === 'running')
 
-  const bogus = taskResume.openForRun({ resumeTaskId: 'task_不存在', goal: 'g', sessionId: 's' })
-  created.push(bogus.id)
-  check('id 指向不存在的任务时退回新建（不炸）', bogus.id !== 'task_不存在')
+  let rejected = false
+  try { taskResume.openForRun({ resumeTaskId: 'task_不存在', goal: 'g', sessionId: 's' }) }
+  catch (error) { rejected = /没有新建任务/.test(error.message) }
+  check('恢复不存在的任务时拒绝且不新建', rejected && taskCore.list({ sessionId: 's' }).length === 1)
+  try {
+    taskResume.openForRun({ resumeTaskId: task.id, regenerateFrom: task.id, sessionId: task.sessionId })
+    check('继续与重新生成不能同时执行', false)
+  } catch (error) {
+    check('继续与重新生成不能同时执行', /不能同时/.test(error.message))
+  }
 
   /* ── 环境检查 ─────────────────────────────────────────── */
   taskCore.update(task.id, { status: 'paused' })
@@ -85,12 +92,53 @@ export async function run() {
   utimesSync(file, future, future)
   check('★ 停手后文件被改过 → 报出来', taskResume.checkEnvironment(task.id).changed.includes(file))
 
+  // 模拟崩溃之后、重新启动之前发生的文件修改，不启动或结束任何进程。
+  taskCore.update(task.id, { status: 'running' })
+  const lastWrite = Date.now() - 30_000
+  require(join(ROOT, 'electron/core/task-io.cjs')).write({ ...taskCore.get(task.id), updatedAt: lastWrite })
+  const offlineMtime = new Date(lastWrite + 10_000)
+  utimesSync(file, offlineMtime, offlineMtime)
+  taskCore.pauseRunning('startup')
+  const swept = taskCore.get(task.id)
+  check('启动清扫时间晚于离线修改，但保留中断前的时间基准', swept.pausedAt === lastWrite && swept.updatedAt > offlineMtime.getTime())
+  check('清扫后的环境检查使用中断前基准', taskResume.checkEnvironment(task.id).changed.includes(file))
+
+  const ordinary = { ...task, mode: 'agent' }
+  taskResume.assertEnvironmentMatches(ordinary, { workdir: ROOT, mode: 'agent' })
+  for (const [label, options, record, expected] of [
+    ['目录已换', { workdir: SANDBOX, mode: 'agent' }, ordinary, /工作目录/],
+    ['模式已换', { workdir: ROOT, mode: 'pair' }, ordinary, /执行模式/],
+    ['当前启用协作', { workdir: ROOT, mode: 'agent', collaborative: true }, ordinary, /无法可靠还原/],
+    ['原是协作，当前停用协作', { workdir: ROOT, mode: 'pair' }, { ...task, mode: 'pair', result: '监督执行记录\n状态：paused' }, /无法可靠还原/],
+    ['旧 pair 没有可验证证据', { workdir: ROOT, mode: 'pair' }, { ...task, mode: 'pair' }, /无法确认/],
+  ]) {
+    let reason = ''
+    try { taskResume.assertEnvironmentMatches(record, options) }
+    catch (error) { reason = error.message }
+    check(`恢复前拒绝不匹配：${label}`, expected.test(reason), reason)
+  }
+
   rmSync(file, { force: true })
   check(
     '文件消失也算变了（更得先看一眼）',
     taskResume.checkEnvironment(task.id).changed.includes(file),
   )
 
+  const taskDir = join(SANDBOX, 'task-directory')
+  const otherDir = join(SANDBOX, 'other-directory')
+  for (const dir of [taskDir, otherDir]) mkdirSync(dir, { recursive: true })
+  const relative = 'same-name.txt'
+  const intended = join(taskDir, relative)
+  const unrelated = join(otherDir, relative)
+  writeFileSync(intended, 'original')
+  writeFileSync(unrelated, 'not the task file')
+  const legacy = taskCore.create({ goal: '旧相对路径', workdir: taskDir })
+  created.push(legacy.id)
+  taskCore.addChangedFile(legacy.id, relative)
+  utimesSync(unrelated, future, future)
+  check('旧相对路径不受另一个目录同名文件影响', taskResume.checkEnvironment(legacy.id).changed.length === 0)
+  utimesSync(intended, future, future)
+  check('旧相对路径按任务目录定位并报告真实变化', taskResume.checkEnvironment(legacy.id).changed.includes(intended))
   /* ── 状态机：活跃态都能进 paused ─────────────────────── */
   for (const from of [
     'preparing',
@@ -147,7 +195,7 @@ export async function run() {
   check('pause 只置标记，不 abort（两件事）', chatSrc.includes('entry.pause.requested = true'))
   check('abort 仍然 abort', chatSrc.includes('entry.controller.abort()'))
   const runSrc = readCore('electron/handlers/chat-run.cjs')
-  check('resumeTaskId 透传给循环', runSrc.includes('resumeTaskId:'))
+  check('resumeTaskId 透传给循环', /return loop\.run\(\{[\s\S]*?\bresumeTaskId\s*,/.test(runSrc))
 
   const resumeSrc = readCore('electron/core/task-resume.cjs')
   check('task-resume 用 mtime 判环境变化', resumeSrc.includes('.mtimeMs >'))

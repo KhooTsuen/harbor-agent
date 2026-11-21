@@ -49,7 +49,7 @@ export interface CompactPoint {
  *   `content: result.content || ''`，所以这种形状在真实会话里很常见（`sess_mw2ab`
  *   189 条 assistant 里 18 条）。同一处判据在内核 `session-read.cjs` 里也修了。
  */
-function isUsable(m: Message): boolean {
+export function isUsable(m: Message): boolean {
   return (
     (m.role === 'user' || m.role === 'assistant') &&
     (m.content.trim() !== '' || (m.images?.length ?? 0) > 0 || (m.toolRuns?.length ?? 0) > 0)

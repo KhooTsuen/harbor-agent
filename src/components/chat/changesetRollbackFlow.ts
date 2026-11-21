@@ -54,10 +54,7 @@ export async function requestRollback(
     deps.setBusy('')
   }
 
-  if (!result.ok) {
-    deps.showToast('error', '撤销失败', result.error ?? '看日志里怎么说')
-    return false
-  }
+  if (!result.ok) return reportFailed(result, deps)
 
   if (result.blocked) {
     deps.askPermission({
@@ -92,12 +89,28 @@ export async function forceRollback(
   } finally {
     deps.setBusy('')
   }
-  if (!result.ok) {
-    deps.showToast('error', '撤销失败', result.error ?? '看日志里怎么说')
-    return false
-  }
+  if (!result.ok) return reportFailed(result, deps)
   reportRolled(result, deps)
   return true
+}
+
+function reportFailed(
+  result: Awaited<ReturnType<typeof changesetRollback>>,
+  deps: RollbackDeps,
+): false {
+  if (result.failed.length === 0) {
+    deps.showToast('error', '撤销失败', result.error ?? '看日志里怎么说')
+  } else {
+    const first = result.failed[0]
+    deps.showToast(
+      'warning',
+      '未能完整撤销',
+      `恢复 ${result.restored.length} 个 · 删除 ${result.removed.length} 个 · ${result.failed.length} 个未成功` +
+        `（${fileName(first.path)}：${first.reason}）。事务仍保留，可重试。`,
+    )
+    deps.refresh()
+  }
+  return false
 }
 
 function reportRolled(

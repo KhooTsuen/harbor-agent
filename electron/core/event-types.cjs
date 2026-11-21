@@ -96,6 +96,7 @@ const CHAT_EVENT_TYPES = [
   'budget',
   'notice',
   'retry',
+  'stream_reset',
   'fallback',
   'context_overflow',
   'plan',

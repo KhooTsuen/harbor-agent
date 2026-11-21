@@ -26,7 +26,25 @@ const kinds = require('./provider-kinds.cjs')
  *   要么误报「还没填 Key」，要么把模型名发给不提供它的上游（400）。
  * 所以先按**模型**挑一个，再查 key。
  */
+function boundProvider(config) {
+  const id = config._modelProviderId
+  if (!id) return null
+  const provider = (config.providers ?? []).find((item) => item.id === id)
+  if (
+    !config.assistant.model ||
+    !kinds.usableProvider(provider) ||
+    !provider.models?.includes(config.assistant.model) ||
+    (kinds.needsKey(provider) && !configCore.hasKey(provider))
+  ) return null
+  return provider
+}
+
 function providerForRun(config) {
+  if (config._modelProviderId) {
+    const provider = boundProvider(config)
+    if (!provider) throw new Error('当前对话指定的供应商已不可用或不再提供此模型')
+    return provider
+  }
   /*
    * `config.activeProvider` 有两种形状：真实配置上是**函数**，而各处的测试夹具/探针
    * 直接塞一个**供应商对象**（旧写法 `config.activeProvider ? config.activeProvider : …`
@@ -56,8 +74,8 @@ function providerForRun(config) {
  * 所以抠法收在这里、转出去，别处不要再写一份。
  */
 function lastUserText(history) {
-  const lastUser = [...(history ?? [])].reverse().find((m) => m.role === 'user')
-  return typeof lastUser?.content === 'string' ? lastUser.content : ''
+  const lastUser = [...(history ?? [])].reverse().find((m) => m?.role === 'user')
+  return require('./message-text.cjs').textOf(lastUser?.content)
 }
 
 /**
@@ -126,7 +144,9 @@ function personaOf(history) {
   const pinned = String(config._collabProviderId ?? '')
     ? (config.providers ?? []).find((item) => item.id === config._collabProviderId)
     : null
-  const useProvider = pinned ?? routed.provider ?? configCore.providerForModel(useModel, config) ?? provider
+  const useProvider = config._modelProviderId
+    ? provider
+    : pinned ?? routed.provider ?? configCore.providerForModel(useModel, config) ?? provider
 
   if (routed.role) {
     emit({
@@ -141,4 +161,4 @@ function personaOf(history) {
   return { userText, provider: useProvider, model: useModel }
 }
 
-module.exports = { resolveRoute, providerForRun, lastUserText, firstUserText, personaOf }
+module.exports = { resolveRoute, providerForRun, boundProvider, lastUserText, firstUserText, personaOf }

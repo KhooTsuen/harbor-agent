@@ -98,7 +98,7 @@ function main() {
   warnings.forEach((item) => console.log(`! ${item}`))
 
   if (errors.length === 0) {
-    console.log(`\n✓ 发版入口齐了（${remoteHas === true ? '本地 + 远端' : '只查了本地，见上'}）。下一步：npm run package && npm run release:zip && npm run release:upload`)
+    console.log(`\n✓ 发版入口齐了（${remoteHas === true ? '本地 + 远端' : '只查了本地，见上'}）。下一步：npm run package:release；然后用 npm run release:zip -- <输出目录> 打包，再运行 npm run release:upload。`)
     return 0
   }
 

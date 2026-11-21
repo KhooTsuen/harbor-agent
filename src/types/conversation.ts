@@ -274,6 +274,7 @@ export interface Thread {
   phaseHistory?: AgentPhase[]
   mode: ThreadMode
   model: string
+  modelProviderId?: string
   reasoning: ReasoningLevel
   /** 可选的 A/B 后端选择；旧对话缺省为单模型。 */
   collab?: {

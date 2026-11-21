@@ -21,6 +21,8 @@ import { AnswerSurface } from './message/AnswerSurface'
 import { MessageDeliverables } from './message/MessageDeliverables'
 import { MessageInputReplies } from './message/MessageInputReplies'
 import { CollaborationCard } from './message/CollaborationCard'
+import { modelFailureHint } from '@/lib/modelFailureHint'
+import { useUIStore } from '@/stores/useUIStore'
 
 export interface MessageItemProps {
   message: Message
@@ -42,6 +44,9 @@ export function MessageItem({ message, showActions = true, fork, index }: Messag
   const isSystem = message.role === 'system'
   const isStreaming = message.status === 'streaming'
   const isError = message.status === 'error'
+  const errorText = message.errorText ?? message.content
+  const modelIssue = isError ? modelFailureHint(errorText) : undefined
+  const openSettings = useUIStore((s) => s.openSettings)
 
   /*
    * 时间线：思考 → 工具 → 正文 → 思考 → …（顺序就是发生顺序）。
@@ -80,13 +85,27 @@ export function MessageItem({ message, showActions = true, fork, index }: Messag
         <div className="flex w-full flex-col">
           {isError ? (
             <div
-              className="flex items-start gap-2 rounded border px-3 py-2"
+              className="flex flex-col items-start gap-1 rounded border px-3 py-2 text-xs leading-relaxed"
               style={{ borderColor: 'rgb(229 83 75 / 0.4)', background: 'rgb(229 83 75 / 0.08)' }}
               role="alert"
             >
-              <span className="text-xs leading-relaxed" style={{ color: colorOf('failed') }}>
-                {message.errorText ?? message.content}
-              </span>
+              {modelIssue ? (
+                <p className="font-medium" style={{ color: colorOf('failed') }}>
+                  {modelIssue.title}
+                </p>
+              ) : null}
+              {modelIssue ? <p className="text-fg-secondary">建议：{modelIssue.next}</p> : null}
+              <p
+                className="[overflow-wrap:anywhere]"
+                style={{ color: modelIssue ? undefined : colorOf('failed') }}
+              >
+                {errorText}
+              </p>
+              {modelIssue?.settings ? (
+                <button type="button" className="underline" onClick={() => openSettings('models')}>
+                  {modelIssue.settings}
+                </button>
+              ) : null}
             </div>
           ) : null}
 

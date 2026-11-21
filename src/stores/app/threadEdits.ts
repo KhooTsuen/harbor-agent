@@ -2,6 +2,8 @@ import type { Thread } from '@/types'
 import { uid } from '@/lib/utils'
 import { abortChat, removeSession, useRealBackend, updateSessionMeta } from '@/lib/backend'
 import { taskPurgeBySession } from '@/lib/safetyApi'
+import { branchSession } from '@/lib/sessionBranchApi'
+import { fetchMessagesFromDisk } from './disk'
 import type { AppState } from './types'
 import { useUIStore } from '@/stores/useUIStore'
 
@@ -29,6 +31,7 @@ type EditedActions = Pick<
 >
 
 export function makeThreadEditActions(set: Setter, get: () => AppState): EditedActions {
+  const branching = new Set<string>()
   return {
     /*
      * 删对话 = 删这条对话的**任务历史**一起删（用户明确要的）。
@@ -66,6 +69,66 @@ export function makeThreadEditActions(set: Setter, get: () => AppState): EditedA
       const cut = messageId
         ? source.messages.findIndex((m) => m.id === messageId)
         : source.messages.length - 1
+      if (useRealBackend) {
+        const point = source.messages[cut]
+        if (
+          !point ||
+          (point.role !== 'user' && point.role !== 'assistant') ||
+          point.status === 'streaming'
+        ) {
+          useUIStore.getState().showToast('error', '未创建分支', '请选择已保存的提问或回答。')
+          return ''
+        }
+        if (branching.has(threadId)) return ''
+        branching.add(threadId)
+        const role = point.role
+        void (async () => {
+          const result = await branchSession(threadId, {
+            role,
+            version: point.versionIndex ?? 0,
+            ...(point.diskKey
+              ? { key: point.diskKey }
+              : { ts: point.timestamp, content: point.content }),
+          })
+          const ui = useUIStore.getState()
+          if (!result.ok) {
+            ui.showToast('error', '未创建分支', result.error)
+            return
+          }
+          const messages = await fetchMessagesFromDisk(result.id)
+          const { id, title, createdAt } = result
+          const branch: Thread = {
+            ...source,
+            id,
+            title,
+            createdAt,
+            updatedAt: createdAt,
+            messages: messages ?? [],
+            status: 'idle',
+            titleAuto: false,
+            phase: undefined,
+            phaseHistory: undefined,
+            conversationState: undefined,
+            pinned: false,
+            archived: false,
+            tags: [],
+            exportedAt: 0,
+          }
+          set((state) => ({
+            threads: [branch, ...state.threads.filter((t) => t.id !== id)],
+            ...(messages && state.activeThreadId === source.id
+              ? { activeThreadId: id, activeProjectId: branch.projectId }
+              : {}),
+          }))
+          if (messages) ui.showToast('success', '已创建分支', title)
+          else ui.showToast('info', '分支已保存，暂未加载', title)
+        })()
+          .catch(() =>
+            useUIStore.getState().showToast('error', '无法加载分支', '请刷新会话列表后重试。'),
+          )
+          .finally(() => branching.delete(threadId))
+        return ''
+      }
       const messages = source.messages
         .slice(0, Math.max(0, cut + 1))
         .map((m) => ({ ...m, id: uid('msg'), threadId: '' }))
@@ -133,15 +196,14 @@ export function makeThreadEditActions(set: Setter, get: () => AppState): EditedA
       })),
 
     updateThreadSettings: (threadId, patch) => {
+      const thread = get().threads.find((t) => t.id === threadId)
+      if (!thread) return
+      const settings = { ...thread.settings, ...patch }
       set((s) => ({
-        threads: s.threads.map((t) =>
-          t.id === threadId ? { ...t, settings: { ...t.settings, ...patch } } : t,
-        ),
+        threads: s.threads.map((t) => (t.id === threadId ? { ...t, settings } : t)),
       }))
       if (useRealBackend && !threadId.startsWith('pending_')) {
-        void updateSessionMeta(threadId, {
-          threadSettings: { ...patch } as Record<string, unknown>,
-        })
+        void updateSessionMeta(threadId, { threadSettings: { ...settings } })
       }
     },
   }

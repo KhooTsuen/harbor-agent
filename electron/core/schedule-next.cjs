@@ -126,31 +126,25 @@ function nextRunAt(when, from = Date.now()) {
 }
 
 /**
- * 这一刻该不该跑。
+ * 这一项预计执行的时间戳，无有效时间时返回 0。
  *
  * @param {{ enabled?: boolean, when?: object, lastRunAt?: number, createdAt?: number }} item
  * @param {number} [now]
- * @returns {boolean}
+ * @returns {number}
  */
-function isDue(item, now = Date.now()) {
-  if (!item || typeof item !== 'object') return false
-  /* 没开的不跑。用严格判断：字段缺失也算没开（fail-closed） */
-  if (item.enabled !== true) return false
-
+function scheduledAt(item, now = Date.now()) {
+  if (item?.enabled !== true) return 0
   const current = Number(now)
-  if (!Number.isFinite(current)) return false
-
+  if (!Number.isFinite(current)) return 0
   const last = Number(item.lastRunAt) || 0
-  /* 防抖：刚跑过的不算到期（心跳抖动不该让同一条连跑） */
-  if (last > 0 && current - last < DEBOUNCE_MS) return false
-
-  /*
-   * ★ 基准必须是「上次跑的时刻」（没跑过就是「创建时刻」），**不能是 now**。
-   *   用 now 当基准永远算出一个未来的时刻 → 永远不到期 → 定时任务一次都不跑。
-   */
   const base = last > 0 ? last : Number(item.createdAt) || current
   const next = nextRunAt(item.when, base)
-  return next > 0 && next <= current
+  return next > 0 && last > 0 ? Math.max(next, last + DEBOUNCE_MS) : next
+}
+
+function isDue(item, now = Date.now()) {
+  const next = scheduledAt(item, now)
+  return next > 0 && next <= Number(now)
 }
 
 module.exports = {
@@ -159,5 +153,6 @@ module.exports = {
   validateWhen,
   describeWhen,
   nextRunAt,
+  scheduledAt,
   isDue,
 }

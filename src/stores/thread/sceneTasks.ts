@@ -1,6 +1,7 @@
 import type { Message } from '@/types'
 import { sceneSuggest, sceneTitle } from '@/lib/sceneApi'
 import { useAppStore } from '@/stores/useAppStore'
+import { useConfigStore } from '@/stores/useConfigStore'
 import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
 
@@ -33,16 +34,29 @@ function digest(messages: readonly Message[]): Array<{ role: string; content: st
     .map((m) => ({ role: m.role, content: m.content.slice(0, 1200) }))
 }
 
+function networkThread(threadId: string) {
+  const thread = useAppStore.getState().threads.find((t) => t.id === threadId)
+  return thread?.settings?.allowNetwork === false ? undefined : thread
+}
+
+function hasScene(id: 'title' | 'suggest'): boolean {
+  const scene = useConfigStore.getState().config?.scenes[id]
+  return Boolean(scene?.providerId && scene.model)
+}
+
 export async function runPostTurnTasks(threadId: string): Promise<void> {
-  const app = useAppStore.getState()
-  const thread = app.threads.find((t) => t.id === threadId)
+  const thread = networkThread(threadId)
   if (!thread) return
 
   const messages = digest(thread.messages)
   if (messages.length === 0) return
 
   /* ── 起标题 ── */
-  if (canAutoTitle(thread)) {
+  if (
+    useConfigStore.getState().config?.general.autoTitle &&
+    hasScene('title') &&
+    canAutoTitle(thread)
+  ) {
     try {
       const result = await sceneTitle(messages)
       /* 再确认一次：这期间用户可能自己改过名字了 */
@@ -55,7 +69,8 @@ export async function runPostTurnTasks(threadId: string): Promise<void> {
     }
   }
 
-  /* ── 建议回复 ── */
+  /* 等标题回来时，对话可能已关闭联网，或取消了建议场景配置。 */
+  if (!networkThread(threadId) || !hasScene('suggest')) return
   try {
     const result = await sceneSuggest(messages)
     if (result.ok && result.suggestions?.length) {
@@ -68,8 +83,8 @@ export async function runPostTurnTasks(threadId: string): Promise<void> {
 
 /** 手动触发一次建议（用户点了「再想几个」时用） */
 export async function refreshSuggestions(threadId: string): Promise<void> {
-  const thread = useAppStore.getState().threads.find((t) => t.id === threadId)
-  if (!thread) return
+  const thread = networkThread(threadId)
+  if (!thread || !hasScene('suggest')) return
   const result = await sceneSuggest(digest(thread.messages))
   if (result.ok && result.suggestions) {
     useThreadStore.getState().setSuggestions(threadId, result.suggestions)

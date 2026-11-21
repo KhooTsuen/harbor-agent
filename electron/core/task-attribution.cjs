@@ -57,11 +57,10 @@ function decide({ resumeTaskId = '', sessionId = '', goal = '', continueIntent =
   /* 1. 显式指定 —— 用户点了「继续」或任务中心里选了某条 */
   if (resumeTaskId) {
     const task = safeGet(resumeTaskId)
-    if (task && RESUMABLE.has(task.status)) {
+    if (sessionId && task?.sessionId === sessionId && RESUMABLE.has(task.status)) {
       return { ...none, kind: 'resume', taskId: task.id, reason: 'explicit' }
     }
-    /* 点了一条已经不能恢复的（已完成 / 被删）→ 新建，但理由要说清 */
-    return { ...none, kind: 'new', reason: task ? `explicit-${task.status}` : 'explicit-missing' }
+    throw new Error('这条任务已不能在当前对话继续，请刷新任务列表。没有新建任务。')
   }
 
   if (!sessionId) return { ...none, kind: 'new', reason: 'no-session' }

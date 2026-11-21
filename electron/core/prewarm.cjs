@@ -8,7 +8,7 @@
  *   · 默认关闭（config.cache.prewarm === true 才跑）—— 预热会产生真实请求与费用；
  *   · **不携带任何用户会话正文**：只发系统提示（稳定前缀）+ 一个固定短词；
  *   · 只发 1 个 token（maxTokens: 1）、temperature 0；
- *   · 可观测：用量/延迟/缓存字段全部记进 token-metrics.jsonl（kind=prewarm）；
+ *   · 走统一预算闸和用量账本（purpose=prewarm）；
  *   · 失败只记日志，绝不影响启动。
  */
 
@@ -63,39 +63,16 @@ async function maybeRun() {
       maxTokens: 1,
       temperature: 0,
       label: '预热',
-      /* ★ 这条自己记（见下方的 logAttempt），别让 llm 再兜底记一遍 */
-      accounted: true,
+      purpose: 'prewarm',
     })
     const cache = metrics.cacheFields(result.usage)
-    /* 走统一入口（2026-11-08）：以前这里 `Number(x) || 0`，预热没拿到 usage 时
-       就把「未知」记成了 0 —— 和别的路径口径不一致，统计里会变成假的零消耗。
-       诊断信息（提示词体积 / 缓存命中）留在下面那行主日志里，账行只留标准字段。 */
-    metrics.logAttempt({
-      purpose: 'prewarm',
-      entry: 'api',
-      outcome: 'ok',
-      model: config.assistant?.model ?? '',
-      providerId: provider.id,
-      usage: result.usage ?? null,
-      latencyMs: Date.now() - startedAt,
-      ttftMs: result.ttftMs ?? null,
-    })
     log.info(
       `预热完成：${((Date.now() - startedAt) / 1000).toFixed(1)}s · 提示词 ${system.length} 字 · ` +
         `in=${result.usage?.prompt_tokens ?? '?'} · cached=${cache.hit ?? 'unavailable'}`,
     )
     return { ok: true, usage: result.usage ?? null, ms: Date.now() - startedAt }
   } catch (error) {
-    /* 失败也记一行（发出去过就是真请求）—— 同样走统一入口，标「未知」而不是 0 */
-    metrics.logAttempt({
-      purpose: 'prewarm',
-      entry: 'api',
-      outcome: 'failed',
-      model: config.assistant?.model ?? '',
-      providerId: provider.id,
-      usage: null,
-      reason: String(error?.message ?? error),
-    })
+    if (error?.code === require('./limits.cjs').LIMIT_CODE) return { skipped: 'usage-limit' }
     log.warn(`预热失败（不影响启动）：${error instanceof Error ? error.message : error}`)
     return { ok: false, error: String(error?.message ?? error) }
   }

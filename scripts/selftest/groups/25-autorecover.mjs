@@ -18,6 +18,8 @@ import { readFileSync } from 'node:fs'
 
 const errors = require(join(ROOT, 'electron/core/errors.cjs'))
 const compact = require(join(ROOT, 'electron/core/compact.cjs'))
+const llm = require(join(ROOT, 'electron/core/llm.cjs'))
+const config = require(join(ROOT, 'electron/core/config.cjs'))
 
 const readCore = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 
@@ -120,4 +122,35 @@ export async function run() {
     loopModel.includes('messages.length = 0'),
   )
   check('压缩失败不掩盖原来的错', loopModel.includes('自动压缩失败'))
+
+  const { callModel } = require(join(ROOT, 'electron/core/loop-model.cjs'))
+  const provider = { id: 'fixture-api', kind: 'openai', enabled: true, baseUrl: 'https://fixture.invalid', models: ['fixture'] }
+  const original = { stream: llm.chatStream, summarize: compact.summarize, hasKey: config.hasKey }
+  const requests = []
+  let summaries = 0
+  const options = {
+    provider, model: 'fixture', messages: [...history],
+    config: { providers: [provider], fallback: { enabled: false, attempts: 0 } },
+  }
+  try {
+    config.hasKey = () => true
+    compact.summarize = async () => { summaries += 1; return '测试摘要' }
+    llm.chatStream = async ({ messages }) => {
+      requests.push(messages.map((item) => item.content))
+      if (requests.length === 1) throw new Error('context length exceeded')
+      return { content: 'ok', reasoning: '', toolCalls: [], finishReason: 'stop' }
+    }
+    const result = await callModel(options)
+    check('零普通重试时，压缩成功仍重新发一次摘要历史', result.content === 'ok' && summaries === 1 && requests.length === 2 && requests[1].some((text) => text.includes('测试摘要')))
+
+    llm.chatStream = async () => { requests.push([]); throw new Error('context length exceeded') }
+    await callModel({ ...options, messages: [...history], config: { ...options.config, scenes: { compact: { providerId: 'unavailable', model: 'fixture' } } } }).then(
+      () => check('压缩不可用应保留原错误', false),
+      (error) => check('压缩不可用不重发原文，也不找别家', errors.classify(error).kind === 'context_overflow' && requests.length === 3 && summaries === 1),
+    )
+  } finally {
+    llm.chatStream = original.stream
+    compact.summarize = original.summarize
+    config.hasKey = original.hasKey
+  }
 }

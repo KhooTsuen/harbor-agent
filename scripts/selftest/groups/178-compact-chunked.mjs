@@ -156,7 +156,7 @@ export async function run() {
       '★★ handler 用 windowOf 取窗口（不再自己算一份）',
       !/provider-capabilities/.test(handlerSrc),
     )
-    check('★★ 传的是**这次真正要用的模型**的窗口', /const model = payload\?\.model \|\| picked\.model/.test(handlerSrc))
+    check('★★ 传的是**这次真正要用的模型**的窗口', /const \{ provider, model \} = picked/.test(handlerSrc) && /compact\.windowOf\(provider, model\)/.test(handlerSrc))
 
     /*
      * ★★★ 2026-10-20 真机逮到：压缩有**两条入口**，第一次只修了手动那条，
@@ -185,7 +185,18 @@ export async function run() {
     check('★★ 发请求也只有一处（单次/分块共用 askModel）', !/llm\.chatStream/.test(compactSrc))
 
     const chunkSrc = R('electron/core/compact-chunked.cjs')
-    check('★★★ 每段摘要失败不毁掉整次压缩（单段 try/catch）', /catch[\s\S]{0,200}return ''/.test(chunkSrc))
+    let attempts = 0
+    llm.chatStream = async () => {
+      if (++attempts === 2) throw new Error('模拟中途失败')
+      return { content: '合成摘要' }
+    }
+    let partialError = ''
+    try {
+      await chunked.summarizeChunked({ transcript: 'a'.repeat(14000), windowTokens: 2000 })
+    } catch (error) {
+      partialError = error.message
+    }
+    check('第二段失败后拒绝返回不完整摘要，也不发起合并', attempts === 2 && /第 2\/3 段.*未应用压缩/.test(partialError), partialError)
     check('★★ 丢早期内容时**如实告知**模型与日志（不装作完整）', /未参与摘要|超上限未摘要/.test(chunkSrc))
     check('★★ 切块优先在消息边界（找不到才硬切）', /lastIndexOf\('\\n\\n【'/.test(chunkSrc))
 

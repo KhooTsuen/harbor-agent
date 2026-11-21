@@ -115,11 +115,11 @@ function start({ id, cols, rows, cwd, onData, onExit }) {
   sessions.set(id, session)
 
   proc.onData((chunk) => {
-    /* 会话可能在回调之间被关掉（前端切走了），这里要再确认一次 */
-    if (sessions.has(id)) onData?.(chunk)
+    if (sessions.get(id) === session) onData?.(chunk)
   })
 
   proc.onExit(({ exitCode, signal }) => {
+    if (sessions.get(id) !== session) return
     sessions.delete(id)
     log.info(`终端退出：${id} code=${exitCode}`)
     onExit?.({ exitCode, signal })

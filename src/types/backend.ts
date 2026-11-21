@@ -35,7 +35,6 @@ import type { IoBridge } from './backend-io'
 export * from './models'
 /* 浏览器工具的桥在 browser.ts，这里转出去：老引用路径还是 '@/types/backend' */
 export * from './browser'
-/* 浏览器扩展桥（Phase 2）在 ext.ts，同样转出去 */
 export * from './ext'
 /* SafetyBridge 已带上 ProfileBridge，这里不重复列；ErrorsBridge = 右栏「错误」标签 */
 
@@ -109,6 +108,7 @@ export interface WorkbenchBridge
   ) => Promise<{ ok: boolean; error?: string }>
   compactChat: (payload: {
     model?: string
+    modelProviderId?: string
     messages: Array<{ role: string; content: string }>
   }) => Promise<{ ok: boolean; summary?: string; error?: string }>
 
@@ -119,6 +119,7 @@ export interface WorkbenchBridge
     title?: string
     mode?: string
     model?: string
+    modelProviderId?: string
     /** 这条会话的工作目录；'' = 明确不属于任何文件夹（单独对话） */
     workdir?: string
     reasoning?: string
@@ -126,6 +127,7 @@ export interface WorkbenchBridge
     collab?: import('./conversation').Thread['collab']
   }) => Promise<{ id: string; title: string; mode: string; model: string; createdAt: number }>
   loadSession: (id: string) => Promise<SessionDetail | null>
+  branchSession?: import('../lib/sessionBranchApi').BranchSession
   appendMessage: (id: string, message: StoredMessage) => Promise<{ ok: boolean }>
   updateSessionMeta: (
     id: string,
@@ -133,6 +135,7 @@ export interface WorkbenchBridge
       title?: string
       mode?: string
       model?: string
+      modelProviderId?: string
       workdir?: string
       reasoning?: string
       threadSettings?: Record<string, unknown>

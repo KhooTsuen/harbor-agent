@@ -75,7 +75,7 @@ describe('开屏 / 接线钉子', () => {
 
   it('恢复卡：继续 = 复用原任务；放弃 = 只改状态不回滚；查看 = 打开任务中心', () => {
     const src = read('src/components/chat/launch/ResumeCard.tsx')
-    expect(src).toContain('resumeTask(task.id)')
+    expect(src).toContain('resumeTask(task.id, task.sessionId)')
     expect(src).toContain("setActiveRightTab('tasks')")
     expect(src).toContain("taskUpdate(task.id, { status: 'cancelled' })")
   })

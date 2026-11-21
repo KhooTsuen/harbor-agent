@@ -8,27 +8,15 @@ import type {
   TaskRecord,
 } from '@/types/backend'
 import { BRAND_NAME } from '@/constants'
+import type { Thread } from '@/types'
+import { threadToMarkdown } from './export'
 import { APP_VERSION, listSessions, loadConfig, loadSession, saveText } from './backend'
 import { getMemory } from './extrasApi'
 import { memoryList } from './memoryApi'
 import { listSkills } from './skillsApi'
 import { dataPortCount, taskList } from './safetyApi'
 
-/* ══════════════════════════════════════════════════════════════
-   统一导出：一个 JSON 带走全部数据
-
-   为什么在渲染层聚合：主进程没有一条能一次取出这几样东西的通道，而**新增通道
-   必须同步 `electron/ipc-channels.cjs`**（自检组 32 会点名），那个清单由集成方维护。
-   所以这里用现成通道各取一份再拼包。
-
-   ★ 凭什么保证包里没有密钥：
-     ① 密钥根本不在这些通道的返回里。`credentials.json` 只有主进程能读，唯一
-        相关的 IPC 是 `credentials:status`（只回条数/后端名，**不回值**）；
-        `config:get` 回来时 apiKey 已由内核 `config.forRenderer()` 打成掩码。
-     ② 落盘前再跑一遍 scrubForExport（键名口径与 `electron/core/redact.cjs` 的
-        `SECRET_KEY` 逐字相同 —— `__tests__/dataPortExportSync.test.ts` 盯着这条），
-        再用 findSecretLikeValue 复检 —— 还有疑似密钥就**拒绕落盘**。
-   ══════════════════════════════════════════════════════════════ */
+/* 聚合现有 IPC 返回的数据，保存前脱敏并复检；渲染层不读取凭证库。 */
 
 export const EXPORT_SCHEMA = 1
 
@@ -88,10 +76,7 @@ const TEXT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ]
 
-/** 复检用：去掉 /g（带 lastIndex 的正则 .test 会串味） */
-const CHECK_PATTERNS = TEXT_PATTERNS.map(
-  ([pattern]) => new RegExp(pattern.source, pattern.flags.replace('g', '')),
-)
+const MASKED_FIELD = /^\*\*\*\d+ 字符已隐藏\*\*\*$/
 
 /** 只报「有几个字符」，不报值 —— 和内核 redact.cjs 一个措辞 */
 function maskField(value: unknown): string {
@@ -125,7 +110,17 @@ function scrubNode(node: unknown, report: ScrubReport): unknown {
     const out: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(node as Record<string, unknown>)) {
       const secret = SECRET_KEY.test(key) && !REFERENCE_KEYS.has(key)
-      out[key] = secret ? maskField(item) : scrubNode(item, report)
+      if (
+        secret &&
+        item !== MASKED_SECRET &&
+        !(typeof item === 'string' && MASKED_FIELD.test(item))
+      ) {
+        const masked = maskField(item)
+        if (masked) report.masked += 1
+        out[key] = masked
+      } else {
+        out[key] = scrubNode(item, report)
+      }
     }
     return out
   }
@@ -140,8 +135,7 @@ export function scrubForExport(value: unknown): { value: unknown; masked: number
 
 function findLeak(node: unknown, path: string): string {
   if (typeof node === 'string') {
-    if (!node || node.startsWith('***') || node === MASKED_SECRET) return ''
-    return CHECK_PATTERNS.some((pattern) => pattern.test(node)) ? path : ''
+    return scrubText(node, { masked: 0 }) !== node ? path : ''
   }
   if (Array.isArray(node)) {
     for (let index = 0; index < node.length; index += 1) {
@@ -154,7 +148,13 @@ function findLeak(node: unknown, path: string): string {
     for (const [key, item] of Object.entries(node as Record<string, unknown>)) {
       const here = `${path}.${key}`
       const value = typeof item === 'string' ? item : ''
-      if (SECRET_KEY.test(key) && !REFERENCE_KEYS.has(key) && value && value !== MASKED_SECRET)
+      if (
+        SECRET_KEY.test(key) &&
+        !REFERENCE_KEYS.has(key) &&
+        value &&
+        value !== MASKED_SECRET &&
+        !MASKED_FIELD.test(value)
+      )
         return here
       const hit = findLeak(item, here)
       if (hit) return hit
@@ -166,6 +166,16 @@ function findLeak(node: unknown, path: string): string {
 /** 落盘前的守位：返回第一处「像密钥却没打码」的路径，没有就给空串 */
 export function findSecretLikeValue(value: unknown, path = '$'): string {
   return findLeak(value, path)
+}
+
+/** 设置页与侧栏共用同一条会话导出路径。 */
+export async function saveThreadMarkdown(thread: Thread): ReturnType<typeof saveText> {
+  const title = String(scrubForExport(thread.title).value)
+  const { value } = scrubForExport(threadToMarkdown(thread))
+  if (findSecretLikeValue(value) || findSecretLikeValue(title))
+    return { ok: false, error: '内容仍含疑似凭证，未写入文件' }
+  const name = title.replace(/[<>:"/\\|?*]/g, '_').trim() || 'harbor-export'
+  return saveText(`${name}.md`, String(value))
 }
 
 export interface DataPortCounts {
@@ -194,13 +204,7 @@ export interface ExportPayload {
 const MAX_TASKS = 200
 const MAX_SESSIONS = 200
 
-/**
- * 轻量统计（面板显示「删掉多少」用）—— **只拿数字，不读内容**。
- *
- * 原来用 `Promise.all` 调 5 个**返回完整数据**的接口取 `.length`。Dev 实测：
- * session.list 965ms + task.list 298ms + audit.stats 1938ms = 1985ms，主进程冻死
- * 1877ms（`Promise.all` 对同步函数没有并发效果）。判据见 `core/data-port.cjs`。
- */
+/** 面板只取计数；不要恢复为并行调用读取完整数据的接口，主进程仍会同步阻塞。 */
 export async function countData(): Promise<DataPortCounts> {
   const result = await dataPortCount()
   return result

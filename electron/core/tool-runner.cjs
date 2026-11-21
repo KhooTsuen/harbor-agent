@@ -7,7 +7,6 @@ const errors = require('./errors.cjs')
 const observer = require('./error-observer.cjs')
 const toolFailure = require('./tool-failure.cjs')
 const scheduler = require('./tool-scheduler.cjs')
-const shared = require('./tools/_shared.cjs')
 const { buildFailureNote } = require('./loop-prompt.cjs')
 const { isAborted } = require('./abort.cjs')
 const { buildRunCtx } = require('./tool-run-ctx.cjs')
@@ -45,15 +44,6 @@ async function executeToolCalls({ toolCalls, ctx, options, messages, toolRuns, e
       bad = true
     }
     return { id: call.id, name: call.name, args, call, bad }
-  })
-  const writeSnap = scheduler.snapshotTargets(items, {
-    resolve: (p) => {
-      try {
-        return shared.resolvePath(p, ctx.workdir, ctx)
-      } catch {
-        return p
-      }
-    },
   })
   const batches = scheduler.planBatches(items)
   const runOne = async (item, { parallel }) => {
@@ -120,7 +110,11 @@ async function executeToolCalls({ toolCalls, ctx, options, messages, toolRuns, e
     const startedAt = Date.now()
     const runCtx = buildRunCtx(ctx, { emit, toolCallId: call.id, toolName: call.name })
     runCtx.action = action
-    let output = await tools.execute(call.name, args, { ...runCtx, wantMeta: true })
+    const write = { snapshot: /** @type {ReturnType<typeof scheduler.snapshotTarget>|null} */ (null) }
+    const executeCtx = { ...runCtx, wantMeta: true, beforeFileWrite: (file) => {
+      write.snapshot = scheduler.snapshotTarget(file)
+    } }
+    let output = await tools.execute(call.name, args, executeCtx)
     let autoRetries = 0
     const maxRetries = Number.isFinite(options.budget?.maxRetries)
       ? Math.max(0, options.budget.maxRetries)
@@ -138,13 +132,15 @@ async function executeToolCalls({ toolCalls, ctx, options, messages, toolRuns, e
         hint: retryInfo.hint,
       })
       await sleep(errors.backoffMs(retry, retryInfo.kind))
-      output = await tools.execute(call.name, args, { ...runCtx, wantMeta: true })
+      output = await tools.execute(call.name, args, executeCtx)
     }
 
     /* ★ 统一成文本再往下走（台账/事件/模型消息/观察哨只该看到正文）；
        成败由 isToolOk 一处判，它认结构化里的 toolOk。 */
     const outText = outTextOf(output)
     const ok = isToolOk(output)
+    const writeSnapshot = write.snapshot
+    const partialWrite = ok ? null : scheduler.partialResultOf(writeSnapshot)
     if (ok) doneNames.push(call.name)
     const { info, error: failure } = toolFailure.outcomeOf({
       toolName: call.name,
@@ -179,11 +175,8 @@ async function executeToolCalls({ toolCalls, ctx, options, messages, toolRuns, e
         if (call.name === 'run_shell' && typeof args.command === 'string') {
           taskCore.addCommand(options.taskId, args.command, outText)
         }
-        if (
-          typeof args.path === 'string' &&
-          (call.name === 'write_file' || call.name === 'edit_file')
-        ) {
-          taskCore.addChangedFile(options.taskId, args.path)
+        if (writeSnapshot && (ok || partialWrite?.changed)) {
+          taskCore.addChangedFile(options.taskId, writeSnapshot.path)
           touchedFiles = true
         }
       } catch (error) {
@@ -234,7 +227,7 @@ async function executeToolCalls({ toolCalls, ctx, options, messages, toolRuns, e
       const bits = [
         `${outText}\n\n[错误分类] ${info.kind} —— ${info.hint}。建议：${errors.STRATEGY_TEXT[info.strategy] ?? info.strategy}`,
       ]
-      const check = scheduler.partialResultOf(writeSnap, call)
+      const check = partialWrite
       if (check && (check.changed || check.created)) {
         partial = check
         bits.push(

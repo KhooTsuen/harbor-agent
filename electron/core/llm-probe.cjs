@@ -8,7 +8,7 @@
  * 比如将来支持自定义鉴权头，这四个地方都得同步。
  */
 
-const { buildUrl } = require('./llm-body.cjs')
+const { buildChatBody, buildUrl } = require('./llm-body.cjs')
 const task = require('./image-task.cjs')
 const http = require('./http.cjs')
 const redact = require('./redact.cjs')
@@ -26,7 +26,7 @@ function withTimeout(signal, ms = PROBE_TIMEOUT_MS) {
 }
 
 /** 非流式，用来测连接 */
-async function ping({ baseUrl, apiKey, chatPath, model, signal }) {
+async function ping({ baseUrl, apiKey, chatPath, model, provider, signal }) {
   const url = buildUrl(baseUrl, chatPath)
   const headers = { 'Content-Type': 'application/json' }
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
@@ -35,10 +35,9 @@ async function ping({ baseUrl, apiKey, chatPath, model, signal }) {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      model,
-      messages: [{ role: 'user', content: 'ping' }],
-      max_tokens: 4,
+      ...buildChatBody({ model, messages: [{ role: 'user', content: 'ping' }], maxTokens: 4, stream: false, provider }),
       stream: false,
+      stream_options: undefined,
     }),
     signal: withTimeout(signal),
   })

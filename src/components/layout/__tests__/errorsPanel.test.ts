@@ -72,6 +72,46 @@ describe('错误面板：复制文案', () => {
       useErrorsStore.setState(before)
     }
   })
+  it('模型不可用仍保留观察哨的技术分类，非模型限流不附加模型建议', () => {
+    const before = useErrorsStore.getState()
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const base = FIXTURE.entries[0]
+    const entries = [
+      {
+        ...base,
+        key: 'model-not-found',
+        origin: 'model',
+        kind: 'bad_request',
+        message: '上游返回 404：{"error":{"code":"model_not_found"}}',
+      },
+      {
+        ...base,
+        key: 'tool-rate-limit',
+        origin: 'tool',
+        kind: 'rate_limit',
+        message: 'too many requests',
+        hint: '工具自己的重试建议',
+      },
+    ]
+    useErrorsStore.setState({
+      snapshot: { ...FIXTURE, entries },
+      refresh: async () => {},
+      acknowledge: () => {},
+    })
+    try {
+      act(() => root.render(createElement(ErrorsPanel)))
+      const [model, tool] = Array.from(host.querySelectorAll('details'))
+      expect(model.textContent).toContain('所选模型不可用')
+      expect(model.textContent).toContain('打开模型设置')
+      expect(model.textContent).toContain('技术分类：bad_request')
+      expect(tool.textContent).toContain('工具自己的重试建议')
+      expect(tool.textContent).not.toContain('供应商后台')
+    } finally {
+      act(() => root.unmount())
+      useErrorsStore.setState(before)
+    }
+  })
   it('单条包含严重性 / 次数 / 位置 / 原文（缺了就没法查）', () => {
     const text = formatEntryForCopy(FIXTURE.entries[0])
     expect(text).toContain('[P0]')

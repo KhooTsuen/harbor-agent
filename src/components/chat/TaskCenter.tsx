@@ -45,7 +45,6 @@ export function TaskCenter() {
     s.projects.find((project) => project.id === s.activeProjectId),
   )
   const projectWorkdir = activeProject?.path ?? ''
-  const setActiveThread = useAppStore((s) => s.setActiveThread)
   /* 相位只有当前对话有 —— 别的对话的任务只显示计划与步骤 */
   const phases = useAppStore(
     (s) => s.threads.find((t) => t.id === s.activeThreadId)?.phaseHistory ?? [],
@@ -95,13 +94,8 @@ export function TaskCenter() {
     setRefreshing(false)
   }
 
-  /** 接着做：带上 resumeTaskId，主进程复用原任务，不重复已完成的步骤 */
-  async function resume(task: TaskRecord): Promise<void> {
-    setBusy(task.id)
-    if (task.sessionId) setActiveThread(task.sessionId)
-    useThreadStore.getState().resumeTask(task.id)
-    showToast('success', '接着做', `继续：${task.title}`)
-    setBusy('')
+  function resume(task: TaskRecord): void {
+    useThreadStore.getState().resumeTask(task.id, task.sessionId)
   }
 
   async function giveUp(task: TaskRecord): Promise<void> {
@@ -238,7 +232,7 @@ export function TaskCenter() {
                     active={task.sessionId === activeThreadId}
                     busy={busy === task.id}
                     onOpen={() => openTaskConversation(task)}
-                    onResume={() => void resume(task)}
+                    onResume={() => resume(task)}
                     onGiveUp={() => void giveUp(task)}
                     onDelete={() => void removeTask(task)}
                   />

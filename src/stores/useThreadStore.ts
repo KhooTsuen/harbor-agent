@@ -51,7 +51,7 @@ export interface ThreadState extends AttachmentSlice {
   stopGeneration: () => void
   sendImmediately: () => Promise<boolean>
   pauseGeneration: () => void
-  resumeTask: (taskId: string) => void
+  resumeTask: (taskId: string, sessionId: string) => void
   regenerateMessage: (messageId: string, targetThreadId?: string, origin?: 'edge-sidepanel') => void
   editAndRerun: (threadId: string, messageId: string, text: string) => void
   /** 切到某一版重新回答（界面上 ‹ n / N ›） */
@@ -144,16 +144,21 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
 
     /* 运行中的对话排队，保存完整附件。 */
     if (get().sendingThreads.includes(threadId)) {
+      if (resumeTaskId) {
+        ui.showToast('info', '暂不能继续任务', '关联对话正在运行，请等当前执行结束后再试。')
+        return
+      }
       get().enqueueMessage(threadId, { text: raw, images: [...images], files: [...files] })
       if (!attachments) {
         get().clearInput()
         get().clearInputImages()
         get().clearInputFiles()
       }
-      /* AG-032：措辞与文档的例子对齐（「已加入队列」）*/
       ui.showToast('info', '已加入队列', '当前任务完成后自动发送')
       return
     }
+
+    if (resumeTaskId && app.activeThreadId !== threadId) app.setActiveThread(threadId)
 
     /* 新建线程先用 pending id 占位；第一次发送前再真正创建磁盘会话。 */
     if (useRealBackend && threadId.startsWith('pending_')) {
@@ -162,6 +167,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
           title: '新对话',
           mode: thread.mode,
           model: thread.model,
+          modelProviderId: thread.modelProviderId,
           reasoning: thread.reasoning,
           /* 单独对话要显式传 ''，否则主进程会把它塞进全局工作目录那个文件夹 */
           workdir: thread.workdir ?? '',
@@ -243,10 +249,22 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
     pauseActiveRequest(current.id)
   },
 
-  resumeTask: (taskId: string) => {
-    /* 复用原任务继续执行。 */
+  resumeTask: async (taskId, sessionId) => {
     if (!taskId) return
-    get().sendMessage('继续刚才的任务，从上次停下的地方接着做，别重复已经完成的步骤。', taskId)
+    const find = () => useAppStore.getState().threads.find((thread) => thread.id === sessionId)
+    const needsHistory = () =>
+      useRealBackend && !find()?.messages.length && !get().sendingThreads.includes(sessionId)
+    if (sessionId && find() && needsHistory()) await useAppStore.getState().hydrateThread(sessionId)
+    if (!sessionId || !find() || needsHistory())
+      return useUIStore
+        .getState()
+        .showToast('info', '关联对话暂不可用', '未能读取对应对话的历史，任务没有恢复。')
+    get().sendMessage(
+      '继续刚才的任务，从上次停下的地方接着做，别重复已经完成的步骤。',
+      taskId,
+      sessionId,
+      { images: [], files: [] },
+    )
   },
 
   setSuggestions: (threadId, list) => {
@@ -267,14 +285,12 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   ...makeVersionActions(set, get),
 }))
 
-/** 当前模式的元信息，供 UI 直接用 */
 export function useActiveMode(): Thread['mode'] {
   const threadId = useAppStore((s) => s.activeThreadId)
   const thread = useAppStore((s) => s.threads.find((t) => t.id === threadId))
   return thread?.mode ?? MODES[1].id
 }
 
-/* 所有对话切换通过订阅同步草稿。 */
 let lastDraftThread = useAppStore.getState().activeThreadId
 useAppStore.subscribe((state) => {
   const current = state.activeThreadId

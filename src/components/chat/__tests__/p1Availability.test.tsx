@@ -78,6 +78,7 @@ describe('P1 附件与发送状态', () => {
           id: 'ready',
           name: '可用连接',
           kind: 'openai',
+          baseUrl: 'https://example.invalid/v1',
           models: ['m'],
           enabled: true,
           hasKey: true,
@@ -85,6 +86,13 @@ describe('P1 附件与发送状态', () => {
       ],
     } as AppConfig
     expect(connectionIssue(config, 'm', null)).toBeNull()
+    expect(
+      connectionIssue(
+        { ...config, providers: [{ ...config.providers[1], baseUrl: '' }] },
+        'm',
+        null,
+      ),
+    ).toContain('接口地址')
     expect(
       connectionIssue({ ...config, providers: config.providers.slice(0, 1) }, 'm', null),
     ).toContain('API Key')

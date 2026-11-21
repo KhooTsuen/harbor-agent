@@ -45,7 +45,7 @@ function splitOf(bucket: UsageBucket): TokenSplit {
  * @returns `lines = null` 表示**一个模型都没配上价** → 整节只显示 token
  */
 export function costLinesOf(
-  models: Array<UsageBucket & { model: string }>,
+  models: Array<UsageBucket & { model: string; providerId?: string }>,
   pricing: PricingConfig | null,
 ): { lines: CostEstimate | null; unpriced: number } {
   let inMiss = 0
@@ -56,7 +56,12 @@ export function costLinesOf(
   let tier = tierOf(pricing)
 
   for (const m of models) {
-    const est = estimateCost(splitOf(m), priceOf(pricing, undefined, m.model), pricing)
+    const table = m.providerId ? pricing?.providers[m.providerId] : undefined
+    const price =
+      m.providerId && (!table || !Object.hasOwn(table, m.model))
+        ? null
+        : priceOf(pricing, m.providerId, m.model)
+    const est = estimateCost(splitOf(m), price, pricing)
     if (!est) {
       unpriced += 1
       continue

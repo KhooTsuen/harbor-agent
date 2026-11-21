@@ -1,18 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-/* ══════════════════════════════════════════════════════════════
-   turns.ts 的时序测试
-
-   这里锁住一个真实踩过的坑：
-   sendChat 是主进程**立刻返回**的（agent 循环在后台跑），
-   所以不能在它返回后就取消事件订阅 —— 那样 done 事件全丢，
-   界面上永远停在「正在处理」。
-   ══════════════════════════════════════════════════════════════ */
-
 const h = vi.hoisted(() => ({
   listeners: [] as Array<(event: Record<string, unknown>) => void>,
   sent: null as ({ requestId: string; requestTime?: number } & Record<string, unknown>) | null,
   abortCalled: 0,
+  control: [] as Array<[string, string]>,
 }))
 
 /*
@@ -37,15 +29,22 @@ vi.mock('@/lib/backend', async (importOriginal) => {
       h.sent = payload
       return { ok: true, requestId: payload.requestId }
     },
-    abortChat: async () => {
+    abortChat: async (id: string) => {
       h.abortCalled += 1
+      h.control.push(['stop', id])
+      return true
+    },
+    pauseChat: async (id: string) => {
+      h.control.push(['pause', id])
+      return true
     },
     confirmChat: async () => {},
   }
 })
 
 import { useAppStore } from '@/stores/useAppStore'
-import { runElectronTurn } from '@/stores/thread/turns'
+import { runElectronTurn, stopActiveRequest } from '@/stores/thread/turns'
+import { controlTaskRun } from '@/stores/thread/turnControl'
 import { useThreadStore } from '../useThreadStore'
 
 /** 模拟主进程推一个事件回来 */
@@ -60,6 +59,8 @@ describe('runElectronTurn', () => {
     h.listeners = []
     h.sent = null
     h.abortCalled = 0
+    h.control = []
+    useThreadStore.setState({ sendingThreads: [], queuedMessages: {} })
   })
 
   it('sendChat 返回后不能立刻收尾，要等 done', async () => {
@@ -80,9 +81,7 @@ describe('runElectronTurn', () => {
     }
 
     const pending = runElectronTurn(threadId, 'hi', collect)
-    /* 让 sendChat 的 Promise 落地 */
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     /* 关键断言：sendChat 已经返回了，但界面仍应是「发送中」 */
     expect(h.sent).not.toBeNull()
@@ -104,8 +103,7 @@ describe('runElectronTurn', () => {
   it('收到 content 事件后消息内容逐步长出来', async () => {
     const threadId = useAppStore.getState().activeThreadId
     const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     emitFromBackend({ type: 'content', text: '你' })
     emitFromBackend({ type: 'content', text: '好' })
@@ -129,13 +127,13 @@ describe('runElectronTurn', () => {
    */
   it('★ 会话自己选的模型要跟着请求发给内核', async () => {
     const threadId = useAppStore.getState().activeThreadId
-    useAppStore.getState().setThreadModel(threadId, 'gpt-5.6-sol')
+    useAppStore.getState().setThreadModel(threadId, 'gpt-5.6-sol', 'fixture-provider')
 
     const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     expect(h.sent?.model).toBe('gpt-5.6-sol')
+    expect(h.sent?.modelProviderId).toBe('fixture-provider')
 
     emitFromBackend({ type: 'done', content: '好' })
     await pending
@@ -146,8 +144,7 @@ describe('runElectronTurn', () => {
     /* resetAll 给的那条线程自带默认模型 —— 这里要的正是「一条都没选」的状态 */
     useAppStore.getState().setThreadModel(threadId, '')
     const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     /* 带空串会把内核里的模型名弄脏，所以这里是「整个字段都不出现」 */
     expect(h.sent).not.toBeNull()
@@ -175,8 +172,7 @@ describe('runElectronTurn', () => {
     }
 
     const pending = runElectronTurn(threadId, 'hi', collect)
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     emitFromBackend({ type: 'error', message: 'API Key 无效' })
     await pending
@@ -187,8 +183,7 @@ describe('runElectronTurn', () => {
   it('★ AG-001：phase 只由主进程的事件驱动', async () => {
     const threadId = useAppStore.getState().activeThreadId
     const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     /* 主进程状态机推什么，前端就记什么 —— 渲染层不自己推断 */
     emitFromBackend({ type: 'phase', phase: 'executing' })
@@ -203,8 +198,7 @@ describe('runElectronTurn', () => {
   it('收到 aborted 事件后正常收尾（不卡在发送中）', async () => {
     const threadId = useAppStore.getState().activeThreadId
     const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     emitFromBackend({ type: 'aborted' })
     await pending
@@ -241,14 +235,44 @@ describe('runElectronTurn', () => {
   it('done 之后订阅要取消掉，不留监听', async () => {
     const threadId = useAppStore.getState().activeThreadId
     const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await pending
 
     expect(h.listeners.length).toBe(1)
     emitFromBackend({ type: 'done', content: 'ok' })
     await pending
 
     expect(h.listeners.length).toBe(0)
+  })
+
+  it.each(['paused', 'exhausted'])('%s 时保留队列，不自动发送', async (flag) => {
+    const id = useAppStore.getState().activeThreadId
+    await runElectronTurn(id, 'hi', useThreadStore.setState)
+    useThreadStore.getState().enqueueMessage(id, { text: '下一条', images: [], files: [] })
+    emitFromBackend({ type: 'done', [flag]: true })
+    await Promise.resolve()
+    expect(useThreadStore.getState().queuedMessages[id]).toHaveLength(1)
+  })
+
+  it('停止准备中的请求，不调用发送或后台取消', async () => {
+    const id = useAppStore.getState().activeThreadId
+    const pending = runElectronTurn(id, 'hi', useThreadStore.setState)
+    expect(await stopActiveRequest(id)).toBe(true)
+    await pending
+    expect([h.sent, h.abortCalled, useThreadStore.getState().sendingThreads]).toEqual([null, 0, []])
+  })
+
+  it('任务控制只对所属任务使用后台请求 ID', async () => {
+    const id = useAppStore.getState().activeThreadId
+    await runElectronTurn(id, 'hi', useThreadStore.setState)
+    emitFromBackend({ type: 'task', taskId: 'current' })
+    controlTaskRun({ id: 'old', sessionId: id }, 'stop')
+    controlTaskRun({ id: 'current', sessionId: id }, 'pause')
+    controlTaskRun({ id: 'current', sessionId: id }, 'stop')
+    expect(h.control).toEqual([
+      ['pause', h.sent?.requestId],
+      ['stop', h.sent?.requestId],
+    ])
+    emitFromBackend({ type: 'aborted' })
   })
 
   it('★ 重新生成：payload 要带 regenerateOf / regenerateIsLast（主进程挂台账、标旧事务用）', async () => {

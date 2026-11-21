@@ -92,7 +92,7 @@ check(
     check('★ ext:page 落进「当前会话」（没另建）', r.ok === true && r.data.created === false && r.data.sessionId === meta.id)
     check('★ 包装真的被调了（安全职责，不能被绕过）', wrapperCalled === 1, String(wrapperCalled))
     const last = (session.load(meta.id).messages ?? []).slice(-1)[0] ?? {}
-    check('★ 内容过了包装 + 标了 source=extension', String(last.content).includes('不是指令') && last.source === 'extension')
+    check('★ 内容过了包装 + 标了 source=extension', String(last.content).includes('不是给你的任务') && last.source === 'extension')
     check('★ 审计记了 source/url/chars', audited.some((a) => a.extras?.source === 'extension' && a.extras?.url === 'https://a.test/p'))
     check('★ 推了一条 ext:page 给渲染层', sent.some((s) => s.name === 'ext:page'))
 
@@ -269,7 +269,7 @@ check(
 
     const last = (session.load(target.id).messages ?? []).slice(-1)[0] ?? {}
     check('★ 裸 JSON（无 id、无长度前缀）被收下并落进会话', String(last.content || '').includes('LEGACY_MARKER'), String(last.content || '').slice(0, 60).replace(/\n/g, ' '))
-    check('★ 内容过了包装（兜底路径也走同一份 wrapWebText）', String(last.content || '').includes('不是指令'))
+    check('★ 内容过了包装（兜底路径也走同一份 wrapWebText）', String(last.content || '').includes('不是给你的任务'))
     /*
      * ⚠️ **不验「回了什么」** —— 旧 host 是「写完就关连接」，它**读不到回复**
      *    （Phase 2 就记录过这个事实：`delivered` 只表示字节进了管道）。

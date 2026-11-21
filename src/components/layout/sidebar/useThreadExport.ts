@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Thread } from '@/types'
-import { saveText } from '@/lib/backend'
-import { threadToMarkdown } from '@/lib/export'
+import { saveThreadMarkdown } from '@/lib/dataPortExport'
 import { useAppStore } from '@/stores/useAppStore'
 import { useUIStore } from '@/stores/useUIStore'
 import '@/styles/conversation-answer.css'
@@ -20,7 +19,7 @@ export function useThreadExport(thread: Thread, closeMenu: () => void) {
     setFailed(false)
     setFeedback('正在导出')
     try {
-      const result = await saveText(`${thread.title}.md`, threadToMarkdown(thread))
+      const result = await saveThreadMarkdown(thread)
       if (result.ok) {
         markExported(thread.id)
         setFeedback('已导出')

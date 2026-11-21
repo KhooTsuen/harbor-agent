@@ -10,14 +10,15 @@
  *   · OCR —— 必须支持视觉输入，普通模型根本读不了图
  *   · 画图 —— 是另一个 API（images/generations），跟聊天完全两回事
  *
- * 没配的场景一律回退到默认（assistant.model + 当前供应商），
- * 所以这一页可以不管，功能照样能跑。
+ * 文本与 OCR 场景需要明确指定连接；不把输入自动交给默认供应商。
  */
 
 const config = require('./config.cjs')
 const llm = require('./llm.cjs')
 const log = require('./log.cjs')
 const imageWatch = require('./image-watch.cjs')
+const { canHttp } = require('./provider-kinds.cjs')
+const EXPLICIT_HTTP_SCENES = new Set(['title', 'prompt', 'translate', 'suggest', 'ocr'])
 
 /** 场景清单。改这里要同步 前端 constants/scenes.ts 和 config.cjs 的默认值 */
 const SCENES = ['chat', 'title', 'prompt', 'translate', 'suggest', 'compact', 'ocr', 'image']
@@ -35,13 +36,16 @@ function resolve(sceneId) {
   /* 配了就用配的 —— 但供应商得真实存在，不然是脏数据 */
   if (scene?.providerId && scene?.model) {
     const provider = cfg.providers.find((p) => p.id === scene.providerId)
-    if (provider && config.hasKey(provider)) {
+    const usable = EXPLICIT_HTTP_SCENES.has(sceneId)
+      ? provider?.models?.includes(scene.model) && canHttp(provider, config.hasKey)
+      : provider && config.hasKey(provider)
+    if (provider?.enabled && usable) {
       return { provider, model: scene.model, fallback: false }
     }
-    if (provider) {
-      log.warn(`场景 ${sceneId} 指的供应商 ${provider.id} 没填 Key，回退到默认`)
-    }
+    log.warn(`场景 ${sceneId} 指定的供应商 ${scene.providerId} 不可用，未改用其他供应商`)
+    return { provider: null, model: scene.model, fallback: false }
   }
+  if (EXPLICIT_HTTP_SCENES.has(sceneId)) return { provider: null, model: '', fallback: false }
 
   return { provider: config.activeProvider(), model: cfg.assistant.model, fallback: true }
 }
@@ -113,7 +117,7 @@ async function call(sceneId, { messages, maxTokens = 512, temperature = 0.3, sig
   const { provider, model } = resolve(sceneId)
 
   if (!provider) {
-    throw new Error('还没有配置供应商，去「设置 → 模型」加一个')
+    throw new Error('这个场景没有可用的指定模型，请在「设置 → 模型与服务商 → 场景模型」选择连接和模型')
   }
   if (!config.hasKey(provider)) {
     throw new Error(`${provider.name} 没填 API Key，去「设置 → 模型」补上`)
@@ -164,8 +168,8 @@ async function ask(sceneId, { system, user, maxTokens = 512, signal }) {
  */
 async function ocr({ imageDataUrl, signal }) {
   const { provider, model } = resolve('ocr')
-  if (!config.hasKey(provider)) {
-    throw new Error('OCR 需要一个支持视觉输入的模型，去「设置 → 模型与提示词」配一下')
+  if (!provider) {
+    throw new Error('OCR 需要指定支持视觉输入的模型，请在「设置 → 模型与服务商 → 场景模型」选择连接和模型')
   }
 
   const result = await llm.chatStream({
@@ -212,9 +216,7 @@ async function submitImage({ prompt, size, sessionId, workdir }) {
         '生图和聊天是两套 API，聊天模型画不了图。',
     )
   }
-  if (!config.hasKey(provider)) {
-    throw new Error(`供应商 ${provider.name || provider.id} 还没填 API Key`)
-  }
+  if (!provider || !config.hasKey(provider)) throw new Error('画图场景指定的供应商不可用，请检查模型设置')
   if (!model) throw new Error('图像生成没有指定模型')
 
   const result = await llm.generateImage({
@@ -260,9 +262,7 @@ async function generateImage({ prompt, size, signal, taskId, once }) {
         '生图和聊天是两套 API，聊天模型画不了图。',
     )
   }
-  if (!config.hasKey(provider)) {
-    throw new Error(`供应商 ${provider.name || provider.id} 还没填 API Key`)
-  }
+  if (!provider || !config.hasKey(provider)) throw new Error('画图场景指定的供应商不可用，请检查模型设置')
   if (!model) {
     throw new Error('图像生成没有指定模型')
   }

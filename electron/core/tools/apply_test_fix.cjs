@@ -27,6 +27,7 @@ const restore = require('../project-test-restore.cjs')
 
 module.exports = {
   name: 'apply_test_fix',
+  network: true,
 
   description:
     '按失败分析结果**真的修改**项目源码（逐次需用户审批），然后只重跑受影响的那一条测试。' +

@@ -102,6 +102,7 @@ function parseDataUrl(dataUrl) {
 
 module.exports = {
   name: 'read_image',
+  network: true,
   description:
     '读取授权目录内的真实图片内容并描述。看到图片路径、截图或用户要求看图时主动使用。需要当前模型支持视觉，或已配置识图模型。',
   parameters: {

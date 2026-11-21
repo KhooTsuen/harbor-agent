@@ -10,11 +10,12 @@
  * token 数是上游直接给的、我们本来就记着的，**准而不用维护**。
  * 真要换算成钱，那是 UsageTab 的事，不该让闸门依赖它。
  *
- * 记账来源是 stats.cjs（按天分桶），所以「今天用了多少」不需要额外存状态。
+ * 主循环与辅助请求都写入 stats.cjs 的按天统计，不依赖明细日志轮转。
  */
 
 const stats = require('./stats.cjs')
 const log = require('./log.cjs')
+const LIMIT_CODE = 'USAGE_LIMIT_EXCEEDED'
 
 /** 默认值（config-normalize 也引用这份）
  *
@@ -81,13 +82,16 @@ function usage(now = new Date()) {
 /**
  * 查一次账。
  *
- * @param {{ now?: Date }} [options]
+ * @param {{ now?: Date, activeOnly?: boolean }} [options]
  * @returns {{ limited: boolean, exceeded: boolean, level: 'day' | 'month' | null,
  *             used: number, limit: number, onExceed: string,
  *             today: number, month: number, message: string }}
  */
-function check({ now = new Date() } = {}) {
+function check({ now = new Date(), activeOnly = false } = {}) {
   const limits = limitsFromConfig()
+  if (activeOnly && (!limits.enabled || (!limits.dailyTokens && !limits.monthlyTokens))) {
+    return { limited: false, exceeded: false, level: null, used: 0, limit: 0, onExceed: limits.onExceed, today: 0, month: 0, message: '' }
+  }
   const used = usage(now)
 
   const base = {
@@ -170,7 +174,7 @@ function gateState(now = new Date()) {
 function guard(options) {
   const info = check(options)
   if (info.exceeded) {
-    log.warn(`用量闸拦下：${info.message}`)
+    log.warn(`用量闸${info.onExceed === 'block' ? '拦下' : '提醒'}：${info.message}`)
   }
   return { blocked: info.exceeded && info.onExceed === 'block', message: info.message, info }
 }
@@ -182,10 +186,10 @@ function guard(options) {
  * 至于超没超、要不要拦、报什么话，都是预算自己的事。
  */
 function enforce(emit) {
-  const gate = guard()
+  const gate = guard({ activeOnly: true })
   if (!gate.info.exceeded) return
   emit?.({ type: 'budget', ...gate.info, blocked: gate.blocked })
-  if (gate.blocked) throw new Error(gate.message)
+  if (gate.blocked) throw Object.assign(new Error(gate.message), { code: LIMIT_CODE })
 }
 
-module.exports = { DEFAULTS, check, guard, enforce, usage, gateState, dayKey, monthKey }
+module.exports = { DEFAULTS, LIMIT_CODE, check, guard, enforce, usage, gateState, dayKey, monthKey }

@@ -17,6 +17,8 @@
    约定同样：**失败不抛异常** —— 桥没接上只是「这一行不显示」。
    ══════════════════════════════════════════════════════════════ */
 
+import type { RollbackConflict } from './changesetApi'
+
 /** 被点名的一个文件（失败项带 detail / kind，撤不动的只带 reason） */
 export interface RollbackFileRef {
   path: string
@@ -29,6 +31,8 @@ export interface RollbackFileRef {
 
 export interface RollbackResult {
   ok: boolean
+  blocked?: boolean
+  conflicts?: RollbackConflict[]
   error?: string
   /** true = 这次是干跑（盘上什么都没动） */
   dryRun?: boolean
@@ -42,6 +46,8 @@ export interface RollbackResult {
 
 const EMPTY: RollbackResult = {
   ok: false,
+  blocked: false,
+  conflicts: [],
   restored: [],
   removed: [],
   failed: [],
@@ -54,6 +60,7 @@ type Bridge = {
     taskId: string
     checkpointId: string | number
     dryRun?: boolean
+    force?: boolean
   }) => Promise<unknown>
 }
 
@@ -72,6 +79,8 @@ function settle(raw: unknown): RollbackResult {
     ok: value.ok === true,
     error: value.error,
     dryRun: value.dryRun === true,
+    blocked: value.blocked === true,
+    conflicts: value.conflicts ?? [],
     restored: value.restored ?? [],
     removed: value.removed ?? [],
     failed: value.failed ?? [],
@@ -85,10 +94,18 @@ async function run(
   taskId: string,
   checkpointId: string | number,
   dryRun: boolean,
+  force = false,
 ): Promise<RollbackResult> {
   if (!bridge?.changesetRollbackTo) return { ...EMPTY, error: '这个版本没有接上回退通道' }
   try {
-    return settle(await bridge.changesetRollbackTo({ taskId, checkpointId, dryRun }))
+    return settle(
+      await bridge.changesetRollbackTo({
+        taskId,
+        checkpointId,
+        dryRun,
+        ...(force ? { force } : {}),
+      }),
+    )
   } catch (error) {
     return { ...EMPTY, error: error instanceof Error ? error.message : String(error) }
   }
@@ -106,8 +123,9 @@ export function rollbackPreview(
 export function rollbackApply(
   taskId: string,
   checkpointId: string | number,
+  force = false,
 ): Promise<RollbackResult> {
-  return run(taskId, checkpointId, false)
+  return run(taskId, checkpointId, false, force)
 }
 
 /** 路径太长：界面上一律只显示末两段（完整路径挂 title） */

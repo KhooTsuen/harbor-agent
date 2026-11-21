@@ -24,7 +24,7 @@ function buildToolContext({
    * 这里只负责把这一轮的原话送进去判一次。授权轮之后用户改口说「继续」，
    * C 闸仍认这是同一件事，不会重新问（见 user-grants.cjs 的文件头）。
    */
-  if (options.collabSubStep !== true) userGrants.noteGrant(options.sessionId ?? '', {
+  if (options.collabSubStep !== true && options.delegated !== true) userGrants.noteGrant(options.sessionId ?? '', {
     granted: userConstraints.grantsWriteIn(authorizationText),
     stopped: userConstraints.noWriteIn(authorizationText),
   })
@@ -57,6 +57,10 @@ function buildToolContext({
       mode,
       threadAllowWrite: threadSettings.allowWrite,
     }),
+    canApproveWriteException: options.interactiveHumanTurn === true &&
+      options.collabSubStep !== true && options.delegated !== true && mode !== 'plan' &&
+      threadSettings.allowWrite !== false &&
+      userConstraints.noWriteIn(authorizationText),
     /* 这一轮用户原话：写工具那两道闸要靠它判断「已经明确授权了别再问」 */
     lastUserText: typeof authorizationText === 'string' ? authorizationText : '',
     allowNetwork: userConstraints.allowsNetwork({

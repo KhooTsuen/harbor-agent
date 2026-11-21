@@ -280,7 +280,7 @@ function reset(options = {}) {
 /* 明文升级 + 诊断状态：实现住在 credentials-maintenance.cjs（本文件贴红线），这里只注入依赖 */
 const maintenance = require('./credentials-maintenance.cjs')
 const upgrade = maintenance.createUpgrader({
-  load, assertWritable, encryptionAvailable, filePath, keepCorruptCopy, decrypt, encrypt, commit,
+  load, assertWritable, encryptionAvailable, filePath, decrypt, encrypt, commit,
 })
 const status = maintenance.createStatus({
   load, encryptionAvailable, filePath, healthOf: () => ({ health, healthError }),

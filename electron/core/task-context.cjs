@@ -23,6 +23,7 @@ const log = require('./log.cjs')
 const taskCore = require('./task.cjs')
 const taskHint = require('./task-hint.cjs')
 const taskResume = require('./task-resume.cjs')
+const taskIntent = require('./task-intent.cjs')
 const steering = require('./task-steering.cjs')
 const verifyHint = require('./verify-hint.cjs')
 const projectFacts = require('./project-facts.cjs')
@@ -90,12 +91,9 @@ function buildTaskState({
   attribution = null,
 } = {}) {
   let tasks = []
+  let target = null
   try {
-    /*
-     * 用 unfinished() 而不是 list({status:'running'})：前者才是「还没做完」的
-     * 全部（含 paused / waiting_user），和侧栏黄点用的是同一个口径。
-     * 只查 running 的话，用户暂停过的任务就从模型视野里消失了。
-     */
+    target = sessionId && attribution?.kind === 'resume' ? taskCore.get(attribution.taskId) : null
     tasks = taskCore.unfinished() ?? []
   } catch (error) {
     log.warn(`读任务失败：${error instanceof Error ? error.message : error}`)
@@ -111,7 +109,9 @@ function buildTaskState({
    * 别的对话的活不由这里代管：要接着做，回那条对话，或者点任务中心的「继续」。
    */
   const mine = sessionId ? tasks.filter((task) => task.sessionId === sessionId) : []
-  const ordered = mine.slice(0, MAX_TASKS)
+  const ordered = (target?.sessionId === sessionId
+    ? [target, ...mine.filter((item) => item.id !== target.id)]
+    : mine).slice(0, MAX_TASKS)
 
   /* 新活的第一轮（本会话一条未完成任务都没有）：必须带上「本轮请求」——
      只说通用规矩模型不照做，真机实测过（缘由写在 task-hint.cjs）。
@@ -188,10 +188,11 @@ function buildTaskState({
 
     const lastStep = (task.steps ?? []).at(-1)
     if (lastStep) {
-      lines.push(
-        `  最近一步：${lastStep.tool} ${lastStep.ok ? '成功' : '失败'}${lastStep.summary ? ` — ${String(lastStep.summary).slice(0, 100)}` : ''}`,
-      )
+      const status = taskIntent.isPending(lastStep) ? '结果不明' : lastStep.ok ? '成功' : '失败'
+      lines.push(`  最近一步：${lastStep.tool} ${status}${lastStep.summary ? ` — ${String(lastStep.summary).slice(0, 100)}` : ''}`)
     }
+    const replay = isCurrent ? taskIntent.replayRisk(task) : null
+    if (replay?.note) lines.push(`  ⚠ ${replay.note} 先用只读方式核对实际结果；仍不能确认时，先问用户，不要重跑。`)
     if ((task.changedFiles ?? []).length > 0) {
       lines.push(`  已改文件：${task.changedFiles.length} 个`)
     }

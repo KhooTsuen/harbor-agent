@@ -8,7 +8,7 @@
  *
  * 权限闸和内置工具是同一套语义：
  *   · 联网 / 写文件都算「有副作用」—— readonly 拦、ask 确认、full 放行
- *   · `allowNetwork:false` 拦联网插件、`allowWrite:false` 拦写文件插件
+ *   · `allowNetwork:false` 拦没有网络隔离的本地插件、`allowWrite:false` 拦写文件插件
  *
  * ⚠️ 这只是「宿主决定要不要调用」这一层。插件本身在宿主进程里 require，
  * 它能用 node:fs 之类，真正沙箱化是 P2（第三方插件）的事。
@@ -37,7 +37,6 @@ async function executePlugin(name, args, ctx, startedAt) {
    * 现在反过来：只有**明确写死 false** 才算「不联网 / 不写盘」，
    * 没写就是「可能有」，该拦的拦、该问的问。
    */
-  const maybeNetwork = perm.network !== false
   const maybeWrite = perm.write !== false
   const declaredSafe = perm.network === false && perm.write === false
   const risky = !declaredSafe
@@ -51,7 +50,7 @@ async function executePlugin(name, args, ctx, startedAt) {
     auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '本轮约束禁止写入' })
     return `错误：本轮对话的运行时约束是「只分析，不修改」，${name} 被拒绝。`
   }
-  if (ctx.allowNetwork === false && maybeNetwork) {
+  if (ctx.allowNetwork === false) {
     auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '本轮约束禁止联网' })
     return `错误：本轮对话禁止联网，${name} 被运行时拒绝。`
   }

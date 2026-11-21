@@ -51,7 +51,7 @@ function start(options = {}) {
   let watcher = null
 
   try {
-    watcher = fs.watch(dir, { persistent: false }, () => {
+    watcher = fs.watch(dir, { persistent: false, recursive: true }, () => {
       if (closed) return
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {

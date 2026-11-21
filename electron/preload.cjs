@@ -71,6 +71,7 @@ const api = {
   listWorkdirs: () => call('session:workdirs'),
   createSession: (options) => call('session:create', options),
   loadSession: (id) => call('session:load', id),
+  branchSession: (id, point) => call('session:branch', id, point),
   appendMessage: (id, message) => call('session:append', id, message),
   updateSessionMeta: (id, patch) => call('session:updateMeta', id, patch),
   removeSession: (id) => call('session:remove', id),

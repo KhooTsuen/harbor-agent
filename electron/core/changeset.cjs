@@ -131,34 +131,45 @@ function record(id, file, { before } = /** @type {{before?: string|null}} */ ({}
   let content = before
   let existed = true
   let size = 0
+  let reason = ''
 
   if (content === undefined) {
     try {
-      const stat = fs.statSync(absolute)
-      size = stat.size
-      if (size > limit.maxFileBytes) {
-        meta.files.push({
-          path: absolute,
-          snapshot: false,
-          reason: '文件太大，未快照',
-          existed: true,
-          size,
-        })
-        writeMeta(id, meta)
-        return { ok: false, error: '文件太大，未做快照' }
+      size = fs.statSync(absolute).size
+    } catch (error) {
+      reason = '无法确认文件状态，未快照'
+      if (error?.code === 'ENOENT') {
+        // stat 还可能因链接目标不存在而失败；只有路径本身不存在才算新建。
+        try {
+          fs.lstatSync(absolute)
+        } catch (pathError) {
+          if (pathError?.code === 'ENOENT') {
+            existed = false
+            reason = ''
+          }
+        }
       }
-      content = fs.readFileSync(absolute, 'utf8')
-    } catch {
-      /* 文件不存在 = 新建 */
-      existed = false
-      content = ''
+    }
+    if (existed && !reason) {
+      if (size > limit.maxFileBytes) reason = '文件太大，未快照'
+      else {
+        try {
+          content = fs.readFileSync(absolute, 'utf8')
+        } catch {
+          // 已经确认路径存在：即使读取时报 ENOENT，也不能授权回滚时删除。
+          reason = '无法读取原文件，未快照'
+        }
+      }
     }
   }
 
-  const index = String(meta.files.length + 1).padStart(4, '0')
-  const snapName = `${index}.snap`
-
   try {
+    if (reason) {
+      meta.files.push({ path: absolute, snapshot: false, reason, existed, size, at: Date.now() })
+      writeMeta(id, meta)
+      return { ok: false, error: reason }
+    }
+    const snapName = `${String(meta.files.length + 1).padStart(4, '0')}.snap`
     if (existed) fs.writeFileSync(path.join(dirFor(id), 'files', snapName), content ?? '', 'utf8')
     meta.files.push({
       path: absolute,

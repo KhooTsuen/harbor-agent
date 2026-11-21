@@ -27,7 +27,7 @@ export function SourceColumn({
   onChoose,
   groups,
   activeId,
-  model,
+  selectedId,
   onProvider,
   modeHint,
   onSwitchMode,
@@ -39,7 +39,7 @@ export function SourceColumn({
   onChoose: (role: Role) => void
   groups: Array<{ id: string; name: string; models: string[] }>
   activeId: string
-  model: string
+  selectedId: string
   onProvider: (id: string) => void
   modeHint: string
   onSwitchMode: () => void
@@ -96,7 +96,7 @@ export function SourceColumn({
               )}
             >
               <span className="w-3 shrink-0">
-                {group.models.includes(model) ? <Check size={12} /> : null}
+                {group.id === selectedId ? <Check size={12} /> : null}
               </span>
               <span className="min-w-0 flex-1 truncate" title={group.name}>
                 {group.name}
@@ -128,7 +128,6 @@ export function ModelColumn({
   rows,
   activeKey,
   otherKey,
-  model,
   onPick,
   reasoning,
   onReasoning,
@@ -138,7 +137,6 @@ export function ModelColumn({
   rows: Pickable[]
   activeKey?: string
   otherKey?: string
-  model: string
   onPick: (option: Pickable) => void
   reasoning: ReasoningLevel
   onReasoning: (level: ReasoningLevel) => void
@@ -175,8 +173,8 @@ export function ModelColumn({
         aria-label={collab ? title : '模型列表'}
       >
         {shown.map((option) => {
-          const selected = collab ? option.key === activeKey : option.model === model
-          const blocked = collab ? option.disabled || option.key === otherKey : false
+          const selected = option.key === activeKey
+          const blocked = option.disabled || (Boolean(collab) && option.key === otherKey)
           return (
             <button
               key={option.key}
@@ -195,6 +193,9 @@ export function ModelColumn({
               <Cpu size={13} className="shrink-0 text-fg-tertiary" />
               <span className="min-w-0 flex-1 truncate" title={option.label}>
                 {option.label}
+                {!collab && option.reason ? (
+                  <span className="block truncate text-xs text-fg-tertiary">{option.reason}</span>
+                ) : null}
               </span>
               {selected ? <Check size={12} className="shrink-0" /> : null}
             </button>

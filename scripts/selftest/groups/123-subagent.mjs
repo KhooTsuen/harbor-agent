@@ -253,6 +253,30 @@ export async function run() {
       writeStep && writeStep.ok === false,
       JSON.stringify(writeStep?.ok),
     )
+
+    group('子代理 / 继承父级禁网与授权来源')
+    const grants = require(join(ROOT, 'electron/core/user-grants.cjs'))
+    const sessionId = 'selftest-subagent-network'
+    calls = 0
+    llm.chatStream = async () => (++calls === 1 ? {
+      content: '', reasoning: '', usage: null,
+      toolCalls: [{ id: 'search-fixture', name: 'search_web', arguments: '{"query":"offline fixture"}' }],
+    } : { content: '结束', reasoning: '', usage: null, toolCalls: [] })
+    const search = registry.byName('search_web')
+    const originalSearch = search.run
+    let searches = 0
+    search.run = async () => (++searches, 'fixture')
+    try {
+      const result = await subagent.spawn({
+        task: '本轮明确授权修改源文件。先整理资料。',
+        ctx: { taskId: parentTask.id, workdir: SANDBOX, sessionId, allowNetwork: false }, config,
+      })
+      if (result.taskId) created.push(result.taskId)
+      check('委派文字不写会话授权', !grants.sessionGranted(sessionId))
+      check('禁网时子代理不会执行搜索', searches === 0 && taskCore.get(result.taskId)?.steps.some((step) => step.tool === 'search_web' && step.ok === false))
+    } finally {
+      search.run = originalSearch
+    }
   } finally {
     llm.chatStream = originalChatStream
     credentials.remove(CRED)

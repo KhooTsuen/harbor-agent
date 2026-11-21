@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { useAppStore } from '@/stores/useAppStore'
+import { useThreadStore } from '@/stores/useThreadStore'
+import { submitCurrentDraft } from '../composer/useComposerState'
 
 /* ══════════════════════════════════════════════════════════════
    AG-024：发送不阻塞输入 —— 接线守卫
@@ -60,7 +63,18 @@ describe('AG-024/025 接线守卫', () => {
     /* 2026-10-03：长度也不再参与 —— 以前贴满上限会让发送键变灰、用户对着满格的
        框发不出去，得上网自己删到少一个字符（真机探针逮到）。上限由输入框与
        store 卡住，能写出来就能发。 */
-    expect(composer).toContain('const canSend = hasContent')
-    expect(composer).not.toContain('&& !tooLong')
+    const initial = useThreadStore.getState()
+    const id = useAppStore.getState().activeThreadId
+    useThreadStore.setState({ input: '任务运行期间发送', sendingThreads: [id], queuedMessages: {} })
+    try {
+      submitCurrentDraft()
+      expect(useThreadStore.getState().queuedMessages[id]).toEqual([
+        { text: '任务运行期间发送', images: [], files: [] },
+      ])
+      expect(composer).toMatch(/<SendControls[\s\S]*?canSend=\{canSend\}[\s\S]*?onSend=\{submit\}/)
+      expect(textareaBlock(composer)).not.toMatch(/\b(?:disabled|readOnly|readonly)\b/)
+    } finally {
+      useThreadStore.setState(initial)
+    }
   })
 })

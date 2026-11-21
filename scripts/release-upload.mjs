@@ -4,7 +4,6 @@
  *   npm run release:upload            # 正式版（prerelease: false）
  *   npm run release:upload -- --beta  # Pre-release（prerelease: true）
  *   npm run release:upload -- --dry   # 只打印打算做什么，不发请求
- *   npm run release:upload -- --tag   # 本地缺 tag 时，代建 + 推到 origin（默认缺 tag 就停）
  *   npm run release:upload -- --no-proxy  # 上传时不经本地代理（直连 uploads.github.com）
  *
  * ── 为什么放在 `scripts/` 而不是 `tmp/`（2026-10-06）──
@@ -18,7 +17,7 @@
  * token 只进内存，**任何情况下都不打印**。
  *
  * ── 幂等 ──
- * Release 已存在就用它；同名资产已存在就跳过上传。重跑安全。
+ * Release 已存在就用它；同名资产只有哈希一致才跳过上传。
  */
 
 import { spawnSync } from 'node:child_process'
@@ -29,13 +28,12 @@ import { fileURLToPath } from 'node:url'
 import { ghApi, readToken, repoOf } from './lib/github-release.mjs'
 /* 上传资产（流式 + 实时进度）单独一份 —— 它只管把大文件发出去 */
 import { uploadAssetWithCurl } from './lib/release/upload-asset.mjs'
+import { assertMatchingReleaseAsset, assertRemoteReleaseSource, releaseSource, verifyReleaseZip } from './portable-build-info.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
 const IS_BETA = argv.includes('--beta')
 const DRY = argv.includes('--dry')
-/* `--tag`：本地缺 tag 时由本工具代建并推（git tag + git push 是写 + 外发，默认不动手） */
-const MAKE_TAG = argv.includes('--tag')
 /* `--no-proxy`：上传时不走本地代理（curl 会继承本文件顶层翻出来的 HTTPS_PROXY）。
  * 236MB 过一遍代理常常只有一两百 KB/s，而 uploads.github.com 直连是通的 ——
  * 实测这台机器直连 0.64 秒握手成功（2026-11-03）。默认不动，慢的时候才加这个开关。 */
@@ -49,42 +47,24 @@ function fail(message) {
 const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 const tag = `v${version}`
 
-/**
- * 本地有没有这个 tag（判不了返回 null）。
- * ★ tag 守卫（2026-10-07 加）：原来全靠 GitHub API 的 `tag_name` **隐式**建 tag ——
- * 本地没 tag 时，远端那个 tag 会指向**默认分支 HEAD**（代码还没 push 的话就是错的提交），
- * 而且本地漏了 tag **不会有任何提示**：`beta.4` … `beta.10` 七版就是这么丢的
- * （版本号升了、代码提交了，Release 与 tag 一个没建，见 `scripts/check-release.mjs`）。
- * 现在：缺 tag 默认停；`--tag` 才由本工具代建 —— 要下笔写 git / 往远端推，得你点。
- * 排在 zip 检查之前：缺 tag 是 git 侧的先决条件，不该等打完包才发现。
- */
-function hasLocalTag(name) {
-  const res = spawnSync('git', ['tag', '-l', name], { cwd: ROOT, encoding: 'utf8' })
-  return res.status === 0 ? (res.stdout ?? '').trim() === name : null
-}
-
-const localTag = hasLocalTag(tag)
-if (localTag === false) {
-  const hint = `本地没有 tag ${tag}：git tag -a ${tag} -m "Harbor ${version}" && git push origin ${tag}`
-  if (DRY) {
-    console.log(`! ${hint}`)
-  } else if (!MAKE_TAG) {
-    fail(`${hint}\n  （或加 --tag 让本工具代建。不建就发，远端 tag 会指向默认分支 HEAD —— 可能不是这次提交）`)
-  } else {
-    for (const args of [
-      ['tag', '-a', tag, '-m', `Harbor ${version}`],
-      ['push', 'origin', tag],
-    ]) {
-      const res = spawnSync('git', args, { cwd: ROOT, stdio: 'inherit' })
-      if (res.status !== 0) fail(`git ${args.join(' ')} 退出码 ${res.status}`)
-    }
-    console.log(`[tag] 已建并推：${tag}`)
-  }
-}
-
 const zipName = `harbor-${version}-win-x64.zip`
 const zipPath = join(ROOT, 'dist-portable', zipName)
-if (!existsSync(zipPath)) fail(`${zipName} 不存在 —— 先跑 npm run package && npm run release:zip`)
+if (argv.includes('--tag')) fail('不再代建标签：请先明确创建并推送与构建提交一致的标签')
+if (!existsSync(zipPath)) fail(`${zipName} 不存在：请先生成受控发布构建，再传入目录压包`)
+try {
+  const source = releaseSource(ROOT, version)
+  const count = verifyReleaseZip(zipPath, source)
+  if (!DRY) {
+    const refs = spawnSync('git', ['ls-remote', '--tags', 'origin', source.ref, `${source.ref}^{}`], {
+      cwd: ROOT, encoding: 'utf8', timeout: 30000,
+    })
+    if (refs.status !== 0) throw new Error('无法核对远端标签，取消发布')
+    assertRemoteReleaseSource(source, refs.stdout)
+  }
+  console.log(`已核对 ${count} 个 ZIP 文件及${DRY ? '本地' : '本地和远端'}标签 ${tag}`)
+} catch (error) {
+  fail(error.message)
+}
 const sizeMb = Math.round(statSync(zipPath).size / 1048576)
 
 /* origin 推 owner/repo —— 两种写法都认（实现见 lib/github-release.mjs） */
@@ -165,11 +145,17 @@ if (release.status === 404) {
   fail(`查 Release 失败（${release.status}）：${release.text.slice(0, 400)}`)
 }
 
-/* ② 资产：同名已存在就跳过（重跑安全） */
+/* ② 同名不是同一份产物，必须核对摘要。 */
 const assets = await api(`/repos/${owner}/${repo}/releases/${release.json.id}/assets`)
-const already = Array.isArray(assets.json) ? assets.json.find((item) => item.name === zipName) : null
+if (!assets.ok || !Array.isArray(assets.json)) fail('无法读取远端资产列表，取消上传')
+const already = assets.json.find((item) => item.name === zipName)
 if (already) {
-  console.log(`② 资产已存在（${Math.round(already.size / 1048576)}MB），跳过上传`)
+  try {
+    assertMatchingReleaseAsset(already, zipPath)
+  } catch (error) {
+    fail(error.message)
+  }
+  console.log('② 同名远端资产的 SHA-256 一致，跳过上传')
 } else {
   const totalBytes = statSync(zipPath).size
   console.log(`② 正在上传 zip（${sizeMb}MB）→ 每 10 秒一行真实进度（不是"还在传"的安慰话）`)

@@ -8,8 +8,7 @@
  * 一次导出全部，一眼定位。
  *
  * **脱敏是硬要求**：API Key 绝不能出现在诊断包里。
- * 两处落点：① 配置摘要里密钥只标「已配置」，不显示值；
- * ② 日志行过 `redact.cjs`（「像不像密钥」的判据**只有那一处**）。
+ * 不导出正文、自由文本日志或本地路径；最终报告统一走 redact.cjs。
  */
 
 const fs = require('node:fs')
@@ -24,27 +23,10 @@ const log = require('./log.cjs')
 const redact = require('./redact.cjs')
 const fileCache = require('./file-cache.cjs')
 const searchCache = require('./search-cache.cjs')
-/* 文本口径（含带图消息的多模态数组）只有一处实现：message-text.cjs */
-const { textOf } = require('./message-text.cjs')
+const { countImages } = require('./message-text.cjs')
 
-/** 日志最多带这么多行 —— 再多用户复制也费劲 */
+/** 只统计最近这些日志行的级别，不导出原文。 */
 const LOG_LINES = 120
-/** 单条消息最多显示这么多字（只要看结构，不需要全文） */
-const MESSAGE_PREVIEW = 160
-
-/**
- * 把日志里出现的疑似密钥再兜一层。
- *
- * 走过一段弯路：这里曾经自己写两条窄正则（只认 `sk-` / `Bearer` / `api_key=`），
- * 比 `redact.cjs` 的模式表窄得多 —— 两套规则**会漂移**：哪天宽的那边加了新厂商前缀，
- * 这边忘了跟，第二道兜底就形同虚设。现在判据只有一处：`redact.cjs` 的模式表。
- *
- * 这里用 `redact()` 而不是 `redact.looksSecret()`：要的是**脱敏后的文本**，
- * 不是「像不像密钥」那个布尔（那个入口是给门禁用的，比如记忆拒收）。
- */
-function scrubLogLine(line) {
-  return redact.redact(String(line))
-}
 
 function readTailLines(file, count) {
   try {
@@ -74,9 +56,8 @@ function configSummary() {
   for (const p of cfg.providers) {
     lines.push(
       `- ${p.name}（${p.id}）${p.enabled ? '' : ' [已停用]'}\n` +
-        `  - baseUrl: ${p.baseUrl}\n` +
+        `  - 接口地址: ${p.baseUrl ? '已配置' : '未配置'}\n` +
         `  - apiKey: ${config.hasKey(p) ? '***已配置（存在凭证库）***' : '（未配置）'}\n` +
-        `  - 对话路径: ${p.chatPath}\n` +
         `  - 模型: ${p.models.length > 0 ? p.models.join(', ') : '（空）'}`,
     )
   }
@@ -102,7 +83,7 @@ function configSummary() {
 
   lines.push('', '### 其他开关')
   lines.push(`- 权限档位: ${cfg.tools.permission}`)
-  lines.push(`- 工作目录: ${cfg.general.workdir || '（默认 data/workspace）'}`)
+  lines.push(`- 工作目录: ${cfg.general.workdir ? '自定义' : '默认'}`)
   lines.push(
     `- 主题/玻璃/字号: ${cfg.general.theme} / ${cfg.general.glassmorphism} / ${cfg.general.fontScale}`,
   )
@@ -126,16 +107,12 @@ function configSummary() {
 }
 
 /** 会话概览：只列结构，不贴内容 */
-function sessionSummary() {
-  const list = session.list()
+function sessionSummary(list) {
   const lines = [`共 ${list.length} 个对话`, '']
 
   for (const item of list.slice(0, 15)) {
     lines.push(
-      `- ${item.title}` +
-        `\n  - id: ${item.id}` +
-        `\n  - ${item.messageCount} 条消息 · 模式 ${item.mode} · 模型 ${item.model || '（未记）'}` +
-        `\n  - workdir: ${item.workdir || '（老会话，未记）'}`,
+      `- ${item.messageCount} 条消息 · 模式 ${item.mode} · 模型 ${item.model || '（未记）'}`,
     )
   }
   if (list.length > 15) lines.push(`… 还有 ${list.length - 15} 个`)
@@ -144,36 +121,32 @@ function sessionSummary() {
 }
 
 /**
- * 最近一个对话的**结构**（不含完整内容）。
+ * 最近一个对话的结构（不含标题、正文或错误文本）。
  *
  * 排查「图片有没有发出去」这类问题时，看结构就够了：
  * 这条消息带没带图、工具调了哪些、有没有报错。
  */
-function lastTurnStructure() {
-  const list = session.list()
-  const latest = list[0]
+function lastTurnStructure(latest) {
   if (!latest) return '（没有对话）'
 
   const detail = session.load(latest.id)
   if (!detail) return '（读不到）'
 
-  const lines = [`对话「${latest.title}」（${latest.id}）最近几条：`, '']
+  const lines = ['最近几条消息：', '']
   for (const m of detail.messages.slice(-8)) {
     const bits = [`[${m.role}]`]
-    if (m.toolName) bits.push(`工具=${m.toolName}`)
+    if (m.toolName) bits.push('工具消息')
     if (m.toolRuns?.length) bits.push(`工具记录=${m.toolRuns.length}`)
-    if (m.error) bits.push(`❌错误=${String(m.error).slice(0, 120)}`)
+    if (m.error) bits.push('有错误')
     if (m.usage) {
       /* 同样是上游的 total_tokens（见 budget.usageTotal 的注释） */
       const tokens = m.usage.total_tokens ?? m.usage.total
-      bits.push(`token=${tokens ?? '?'}`)
+      bits.push(`用量=${Number.isFinite(tokens) ? tokens : '?'}`)
     }
 
-    /* 带图消息的 content 是多模态数组 —— 直接 String() 会渲染成 [object Object] */
-    const text = textOf(m.content)
-      .replace(/\s+/g, ' ')
-      .slice(0, MESSAGE_PREVIEW)
-    lines.push(`${bits.join(' ')} ${text}${text.length >= MESSAGE_PREVIEW ? '…' : ''}`)
+    const images = countImages(m.content)
+    if (images > 0) bits.push(`图片=${images}`)
+    lines.push(bits.join(' '))
   }
 
   return lines.join('\n')
@@ -212,11 +185,11 @@ function cacheSummary() {
  */
 function build() {
   const now = new Date()
-  const cfg = config.get()
   const usage = stats.summary()
+  const sessions = session.list()
 
-  const logLines = readTailLines(logFile(), LOG_LINES).map(scrubLogLine)
-  const errors = logLines.filter((l) => l.includes('[ERROR]') || l.includes('[WARN]'))
+  const logLines = readTailLines(logFile(), LOG_LINES)
+  const errorCount = logLines.filter((l) => l.includes('[ERROR]') || l.includes('[WARN]')).length
 
   const sections = [
     `# ${config.BRAND.name} 诊断包`,
@@ -228,7 +201,6 @@ function build() {
     `- Node: ${process.versions.node}`,
     `- Chrome: ${process.versions.chrome}`,
     `- 平台: ${process.platform} ${process.arch}`,
-    `- 数据目录: ${DIRS.data}`,
     `- 是否打包版: ${(() => {
       try {
         return require('electron').app.isPackaged ? '是' : '否（开发模式）'
@@ -241,10 +213,10 @@ function build() {
     configSummary(),
     '',
     '## 会话',
-    sessionSummary(),
+    sessionSummary(sessions),
     '',
     '## 最近一个对话的结构',
-    lastTurnStructure(),
+    lastTurnStructure(sessions[0]),
     '',
     '## 用量',
     `- 累计调用 ${usage.total.calls} 次 · 共 ${usage.total.total} token`,
@@ -252,18 +224,14 @@ function build() {
     '## 缓存',
     cacheSummary(),
     '',
-    `## 日志（最后 ${logLines.length} 行，密钥已打码）`,
-    errors.length > 0 ? `⚠️ 其中 ERROR/WARN ${errors.length} 条` : '（没有 ERROR/WARN）',
-    '',
-    '```',
-    ...logLines,
-    '```',
+    `## 日志摘要（最近 ${logLines.length} 行，不含原文）`,
+    `- ERROR/WARN: ${errorCount} 条`,
     '',
     '---',
-    '（API Key 只标「已配置」，不显示值；日志行已过全局脱敏。可以安全地发给别人。）',
+    '（不含消息正文、日志原文和本地路径；报告经全局脱敏，分享前仍请核对配置等信息。）',
   ]
 
-  const text = sections.join('\n')
+  const text = redact.redact(sections.join('\n'))
   const file = path.join(DIRS.data, `diagnostics-${Date.now()}.md`)
   try {
     fs.writeFileSync(file, text, 'utf8')
@@ -272,7 +240,7 @@ function build() {
   }
 
   log.info('已生成诊断包')
-  return { text, file, errorCount: errors.length, logLines: logLines.length }
+  return { text, file, errorCount, logLines: logLines.length }
 }
 
 module.exports = { build }

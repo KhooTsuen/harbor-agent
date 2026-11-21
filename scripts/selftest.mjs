@@ -14,15 +14,17 @@
 
 import { report } from './selftest/harness.mjs'
 import { prepareSelftest, cleanupSelftest } from './selftest/env.mjs'
-import { GROUPS } from './selftest/groups.mjs'
 
 async function main() {
   /* 数据目录隔离（自检绝不碰用户真凭证）+ 建沙箱 —— 细节见 env.mjs 的 prepareSelftest */
   prepareSelftest()
 
-  for (const run of GROUPS) await run()
-
-  cleanupSelftest()
+  try {
+    const { GROUPS } = await import('./selftest/groups.mjs')
+    for (const run of GROUPS) await run()
+  } finally {
+    cleanupSelftest()
+  }
 
   process.exit(report())
 }

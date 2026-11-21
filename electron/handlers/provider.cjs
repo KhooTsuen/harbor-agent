@@ -31,6 +31,7 @@ function register({ ipcMain }) {
         apiKey: config.providerKey(target),
         chatPath: target.chatPath,
         model: target.models[0] ?? config.get().assistant.model,
+        provider: target,
       })
       return result
     } catch (error) {

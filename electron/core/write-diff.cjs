@@ -15,6 +15,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { diffFile } = require('./diff-text.cjs')
+const { readText } = require('./project-context-file.cjs')
+const { resolvePath } = require('./tools/_shared.cjs')
 
 /** 超过这个大小不读盘预览（读它只是为了让人看一眼） */
 const MAX_BYTES = 1024 * 1024
@@ -26,19 +28,18 @@ function absolute(workdir, target) {
 }
 
 /** 读得动就读；读不动（不存在 / 太大）不抛，把原因带回去 */
-function readForPreview(file) {
+function readForPreview(workdir, file) {
   try {
-    const stat = fs.statSync(file)
+    const stat = fs.lstatSync(file)
     if (stat.size > MAX_BYTES) return { tooBig: true, size: stat.size }
-    return { content: fs.readFileSync(file, 'utf8') }
-  } catch {
-    /* 不存在 = 要新建 —— 这不是错误 */
-    return { missing: true }
+    return { content: readText(workdir, file, MAX_BYTES).content }
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { missing: true } : { unavailable: true }
   }
 }
 
 /**
- * @param {{ tool: string, args?: object, workdir?: string }} input
+ * @param {{ tool?: string, args?: object, workdir?: string }} input
  * @returns {{ diff: object[], note: string }} `diff` 恒为**数组**（渲染层按数组收：
  *   写文件就是一项，算不出来就是空数组）—— 单文件也要和别处一个形状。
  */
@@ -47,7 +48,8 @@ function preview({ tool, args = {}, workdir = '' } = {}) {
   if (!target) return { diff: [], note: '' }
 
   const file = absolute(workdir, target)
-  const read = readForPreview(file)
+  const read = readForPreview(workdir, file)
+  if (read.unavailable) return { diff: [], note: '无法安全读取目标文件，不生成差异预览' }
 
   if (read.tooBig) {
     return { diff: [], note: `文件约 ${Math.round(read.size / 1024)} KB，太大就不预览了` }
@@ -84,4 +86,19 @@ function preview({ tool, args = {}, workdir = '' } = {}) {
   return { diff: [], note: '' }
 }
 
-module.exports = { preview, MAX_BYTES }
+/** @returns {{ diff: object[], note: string, target?: string }} */
+function previewAuthorized({ tool, args, ctx }) {
+  if (tool !== 'write_file' && tool !== 'edit_file') return { diff: [], note: '' }
+  try {
+    const file = resolvePath(args?.path, ctx.workdir, { ...ctx, consumeOnce: false })
+    const rules = require('./capability-rules.cjs')
+    if (!ctx.workdir || !rules.isInside(file, rules.realpath(ctx.workdir)) || rules.sensitiveReason(file)) {
+      return { diff: [], note: '工作区外或敏感目标不读取正文预览' }
+    }
+    return { ...preview({ tool, args: { ...args, path: file }, workdir: ctx.workdir }), target: file }
+  } catch {
+    return { diff: [], note: '目标尚未获得访问授权，不读取正文预览' }
+  }
+}
+
+module.exports = { preview, previewAuthorized, MAX_BYTES }

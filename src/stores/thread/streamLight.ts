@@ -26,6 +26,7 @@ import { rollbackToRoundStart, type RetryMarks } from './retryRollback'
 /** 这几类事件走这里（其余留在 streamEvents 的 switch 里） */
 const LIGHT_TYPES = new Set([
   'retry',
+  'stream_reset',
   'boundary',
   'budget',
   'notice',
@@ -58,7 +59,7 @@ export function dispatchLightEvent(
 ): boolean {
   if (!LIGHT_TYPES.has(type)) return false
 
-  if (type === 'retry') {
+  if (type === 'stream_reset' || (type === 'retry' && event.keepStream !== true)) {
     const rolled = rollbackToRoundStart(
       target.content,
       target.reasoning,

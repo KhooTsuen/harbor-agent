@@ -1,4 +1,5 @@
 import type { Message } from '@/types'
+import type { StoredMessage } from '@/types/models-extra'
 import type { TurnSetter } from './turns'
 import { runElectronTurn } from './turns'
 import { runMockTurn } from './mockTurn'
@@ -38,13 +39,6 @@ import {
 
 type Getter = () => {
   sendingThreads: string[]
-  /** 提示里的「补一版回答」按钮会回调它（定义在本文件的返回对象里） */
-  answerVersion: (
-    threadId: string,
-    text: string,
-    versions: string[] | undefined,
-    index: number,
-  ) => void
   /** 「先停掉、收尾后再跑」的排队重新生成会回调它（同上，定义在本文件的返回对象里） */
   regenerateMessage: (messageId: string, targetThreadId?: string, origin?: 'edge-sidepanel') => void
 }
@@ -81,7 +75,12 @@ export function makeVersionActions(set: TurnSetter, get: Getter) {
     /** 只给日志用：这一轮是编辑 / 重新生成 / 重试 / 补一版回答触发的 */
     reason = '用户发送',
     /** 重新生成的附加信息：旧回答的磁盘 key + 是不是最后一轮（见 regenerate.ts） */
-    extra: { regeneratedFrom?: string; regenerateIsLast?: boolean; origin?: 'edge-sidepanel' } = {},
+    extra: {
+      regeneratedFrom?: string
+      regenerateIsLast?: boolean
+      origin?: 'edge-sidepanel'
+      retainedAnswers?: StoredMessage[]
+    } = {},
   ): void {
     if (get().sendingThreads.includes(threadId)) {
       useUIStore.getState().showToast('info', '正在生成', '等这一轮结束再改，不然会跟它抢上下文')
@@ -106,11 +105,14 @@ export function makeVersionActions(set: TurnSetter, get: Getter) {
           ? record
           : { ...record, answersVersion: seedVersion },
     )
+    const retained = (extra.retainedAnswers ?? []).filter(
+      (record) => !record.key || !previous.some((current) => current.key === record.key),
+    )
     /* 后面的回答是按旧内容写的，留着会答非所问 */
     app.removeMessagesAfter(threadId, messageId)
     if (useRealBackend) {
       void runElectronTurn(threadId, text, set, '', {
-        seedAnswers: previous,
+        seedAnswers: [...retained, ...previous],
         reason,
         ...(extra.regeneratedFrom ? { regeneratedFrom: extra.regeneratedFrom } : {}),
         ...(extra.regenerateIsLast ? { regenerateIsLast: true } : {}),
@@ -119,21 +121,16 @@ export function makeVersionActions(set: TurnSetter, get: Getter) {
     } else void runMockTurn(threadId, text, set)
   }
 
-  /**
-   * 「这一版还没有回答过」的提示 + 一键补答。
-   *
-   * ★ 这里**只是提示**：切版本 / 切会话只负责换显示，跑不跑由用户点
-   *   （真机日志：以前切版本会直接 rerunFrom，连点四次切换 = 四次 chat:send）。
-   *   提示本体在 `versionLookup.ts`；这里只把按钮接到本文件的 `answerVersion`。
-   */
-  function offerAnswer(
+  function answerVersion(
     threadId: string,
     text: string,
     versions: string[] | undefined,
     index: number,
+    retainedAnswers: StoredMessage[] = [],
   ): void {
-    const onConfirm = () => get().answerVersion(threadId, text, versions, index)
-    offerAnswerVersion(onConfirm)
+    answerVersionRerun(threadId, text, versions, index, (questionId) =>
+      rerunFrom(threadId, questionId, text, undefined, '补一版回答', { retainedAnswers }),
+    )
   }
 
   return {
@@ -192,16 +189,14 @@ export function makeVersionActions(set: TurnSetter, get: Getter) {
           return
         }
         /* 没回答过也不自动跑 —— 和真后端同一规矩：点提示里的按钮才跑 */
-        offerAnswer(threadId, patch.content ?? '', message.versions, index)
+        offerAnswerVersion(() =>
+          answerVersion(threadId, patch.content ?? '', message.versions, index),
+        )
         return
       }
 
-      /*
-       * ★ 重读之后**不能按 id 找** —— 重读会给每条消息换一个新 uid
-       *   （`storedToUi` 里是 `uid('msg')`），老 id 一定找不到；找不到会被
-       *   当成「这一版没回答过」而误跑一轮（真机日志里就是这么连续跑起来的）。
-       *   按签名找回；找不回就什么都不做（宁可不动，也不能误跑）。
-       */
+      // 重读未回答的版本会隐藏其它版本的回答；先保留它们，供用户点补答时使用。
+      const retained = existingAnswersAfter(thread.messages, { key: message.id, version: index })
       void (async () => {
         await useAppStore.getState().openFromDisk(threadId)
         const fresh = useAppStore.getState().threads.find((t) => t.id === threadId)
@@ -222,26 +217,18 @@ export function makeVersionActions(set: TurnSetter, get: Getter) {
         const records =
           answer && answer.role === 'assistant' ? answersOfVersion(allAnswers(answer), index) : []
         if (records.length) return
-        offerAnswer(threadId, patch.content ?? '', question.versions, index)
+        offerAnswerVersion(() =>
+          answerVersion(threadId, patch.content ?? '', question.versions, index, retained),
+        )
       })()
     },
 
-    /**
-     * 给某一版提问「补一版回答」—— 由提示里的按钮调用，**只有用户点了才跑**。
-     *
-     * ★ 具体执行在 `versionLookup.ts` 的 `answerVersionRerun`：重新按签名找一遍。
-     */
     answerVersion: (
       threadId: string,
       text: string,
       versions: string[] | undefined,
       index: number,
-    ) => {
-      answerVersionRerun(threadId, text, versions, index, (questionId) =>
-        /* rerunFrom 里还有「正在生成」守卫：不会跟正在跑的这轮抢上下文 */
-        rerunFrom(threadId, questionId, text, undefined, '补一版回答'),
-      )
-    },
+    ) => answerVersion(threadId, text, versions, index),
 
     /** 切到这条提问的第几条回答（界面上回答下面的 ‹ n / N ›）—— 不重跑 */
     activateAnswer: (threadId: string, messageId: string, index: number) => {

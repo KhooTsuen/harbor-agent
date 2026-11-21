@@ -7,8 +7,10 @@
  * 的仍然是 `credentials.cjs`，判据没有第二份（硬约束 9）。
  *
  * `upgrade` 与 `reset` 的区别：reset 是**清空重来**（破坏性、要 confirm），
- * upgrade 是**保数据**的原地升级。所以同样先留档，留不下就中止，原文件一字节不动。
+ * upgrade 是**保数据**的原地升级。先留下可用原账户解密的完整副本，再提交。
  */
+const { randomUUID } = require('node:crypto')
+const { writeAtomic } = require('./safe-write.cjs')
 
 /**
  * @param {{
@@ -16,7 +18,6 @@
  *   assertWritable: () => void,
  *   encryptionAvailable: () => boolean,
  *   filePath: () => string,
- *   keepCorruptCopy: (file: string) => string,
  *   decrypt: (entry: object, backend: string) => string,
  *   encrypt: (plain: string, backend: string) => { value: string },
  *   commit: (next: object) => void,
@@ -35,18 +36,20 @@ function createUpgrader(deps) {
     const refs = Object.keys(data.entries)
     if (refs.length === 0) return { ok: true, upgraded: 0, backend: data.backend, reason: '库里没有凭证' }
     const file = deps.filePath()
-    const archived = deps.keepCorruptCopy(file)
-    if (!archived) {
-      throw new Error(`留档失败，已中止升级（原文件未改动）：${file}。请检查磁盘空间 / 权限。`)
-    }
     const next = { version: 1, backend: 'safeStorage', entries: {} }
     for (const [ref, entry] of Object.entries(data.entries)) {
       const plain = deps.decrypt(entry, data.backend)
-      if (!plain) continue
+      if (typeof plain !== 'string' || !plain) throw new Error('存在无效凭证，原凭证库未改动')
       next.entries[ref] = {
         value: deps.encrypt(plain, 'safeStorage').value,
         updatedAt: entry?.updatedAt ?? Date.now(),
       }
+    }
+    const archived = `${file}.encrypted-${Date.now()}-${randomUUID()}`
+    try {
+      writeAtomic(archived, JSON.stringify(next, null, 2))
+    } catch {
+      throw new Error('加密留档失败，已中止升级（原文件未改动）。请检查磁盘空间 / 权限。')
     }
     deps.commit(next)
     return { ok: true, upgraded: Object.keys(next.entries).length, backend: 'safeStorage', archived }

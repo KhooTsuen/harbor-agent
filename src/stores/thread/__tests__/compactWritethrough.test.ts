@@ -172,6 +172,19 @@ describe('runCompact：只有写盘确认成功才改界面', () => {
     expect(titles).toContain('已压缩')
   })
 
+  it('工具记录计入压缩点，压过的文字不会在发送时重复出现', async () => {
+    const messages = many()
+    messages[1] = msg({
+      id: 'tools',
+      toolRuns: [{ id: 'run', name: 'read_file', ok: true, output: '合成记录' }],
+    })
+    useAppStore.setState({ threads: [thread('t1', messages)] })
+
+    await expect(runCompact('t1')).resolves.toMatchObject({ ok: true, count: 6 })
+    const history = buildHistory(useAppStore.getState().threads[0]!.messages, '')
+    expect(history.slice(1).map((m) => m.content)).toEqual(messages.slice(6).map((m) => m.content))
+  })
+
   it('摘要生成本身失败 → 不动磁盘、不动界面', async () => {
     useAppStore.setState({
       threads: [thread('t1', many())],
@@ -188,6 +201,20 @@ describe('runCompact：只有写盘确认成功才改界面', () => {
 })
 
 describe('正常前端发送的最终请求（不是磁盘那条路）', () => {
+  it('历史轮数为零：不发旧消息或摘要，保留当前用户输入', () => {
+    const { windowHistory } = require_(join(ROOT, 'electron/handlers/chat-parts.cjs'))
+    const messages = buildHistory(
+      [
+        msg({ id: 'old', role: 'user', content: '旧问题' }),
+        msg({ id: 'cp', role: 'system', compactUpTo: 1, reasoning: '旧摘要' }),
+        msg({ id: 'older', role: 'user', content: '另一条旧问题' }),
+        msg({ id: 'new', role: 'user', content: '当前问题' }),
+      ],
+      '',
+    )
+    expect(windowHistory(messages, 0).history).toEqual([{ role: 'user', content: '当前问题' }])
+  })
+
   const GOAL = '目标：把 userStore 拆成两个文件'
   const LIMIT = '不要改 public API'
   const CONCLUSION = '结论：拆完了，npm test 全绿'

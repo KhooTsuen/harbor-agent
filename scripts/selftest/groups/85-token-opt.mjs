@@ -96,10 +96,10 @@ export async function run() {
 
   const fx = join(SANDBOX, 'tok-partial')
   writeFileSync(fx, 'before', 'utf8')
-  const snapMap = scheduler.snapshotTargets([{ id: 'w1', name: 'write_file', args: { path: fx } }], { resolve: (p) => p })
-  check('快照拿到修改前 hash', typeof snapMap.w1?.before === 'string' && snapMap.w1.before.length > 0)
+  const fileSnapshot = scheduler.snapshotTarget(fx)
+  check('快照记录修改前的文件元数据', typeof fileSnapshot.before === 'string' && fileSnapshot.before.length > 0)
   writeFileSync(fx, 'after-modified', 'utf8')
-  const partial = scheduler.partialResultOf(snapMap, { id: 'w1', name: 'write_file' })
+  const partial = scheduler.partialResultOf(fileSnapshot)
   check('文件被改动 → changed=true（部分成功）', partial?.changed === true)
   rmSync(fx, { force: true })
 

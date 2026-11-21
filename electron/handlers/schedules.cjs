@@ -22,7 +22,7 @@ const log = require('../core/log.cjs')
 
 /** 列表里每条补上「下一次什么时候跑」和「间隔怎么写成人话」 */
 function withDerived(item, now = Date.now()) {
-  const nextAt = item.enabled ? next.nextRunAt(item.when, now) : 0
+  const nextAt = next.scheduledAt(item, now)
   return {
     ...item,
     whenText: next.describeWhen(item.when),
@@ -82,6 +82,7 @@ function register({ ipcMain }) {
     if (!item) return { ok: false, error: '没有这条定时任务' }
 
     const runner = require('../core/schedule-run.cjs')
+    if (runner.runningIds().includes(item.id)) return { ok: false, error: '上一次还没跑完' }
     const config = require('../core/config.cjs')
     const loop = require('../core/loop.cjs')
 

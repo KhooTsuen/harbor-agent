@@ -152,6 +152,29 @@ describe('2026-11-05 / 确认卡说的「会不会再问」必须与内核一致
     expect(text).not.toContain('只对这一次调用有效')
   })
 
+  it('临时解除写入限制使用独立的单次权限卡', () => {
+    act(() => {
+      handleStreamEvent(
+        {
+          type: 'confirm_request',
+          decisionType: 'approval',
+          confirmId: 'cfm_write_exception',
+          kind: 'write-exception',
+          toolName: 'write_file',
+          alwaysAsk: true,
+          summary: '是否仅允许这一次写入文件？',
+          impact: ['目标：README.md'],
+        },
+        state(),
+      )
+    })
+    const card = useUIStore.getState().permission
+    expect(card?.confirmText).toBe('允许本次')
+    expect(card?.description).toContain('不会开启后续写入')
+    expect(card?.description).not.toContain('Codex')
+    expect(card?.impact).toEqual(['目标：README.md'])
+  })
+
   it('alwaysAsk（Codex 经 MCP 的写路径）仍然说「每一次都会单独询问」', () => {
     act(() => {
       handleStreamEvent(

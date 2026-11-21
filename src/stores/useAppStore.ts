@@ -178,9 +178,10 @@ export const useAppStore = create<AppState>()(
         if (useRealBackend && !id.startsWith('pending_')) void updateSessionMeta(id, { mode })
       },
 
-      setThreadModel: (id, model) => {
-        set((s) => ({ threads: s.threads.map((t) => (t.id === id ? { ...t, model } : t)) }))
-        if (useRealBackend && !id.startsWith('pending_')) void updateSessionMeta(id, { model })
+      setThreadModel: (id, model, modelProviderId = '') => {
+        const patch = { model, modelProviderId: model ? modelProviderId : '' }
+        set((s) => ({ threads: s.threads.map((t) => (t.id === id ? { ...t, ...patch } : t)) }))
+        if (useRealBackend && !id.startsWith('pending_')) void updateSessionMeta(id, patch)
       },
 
       setThreadReasoning: (id, reasoning) => {
@@ -243,7 +244,14 @@ export const useAppStore = create<AppState>()(
       /* loadFromDisk / openFromDisk 已挪到 app/diskActions.ts（那边还要管 loadingThreadId） */
 
       persistMessage: (id, message) => {
-        if (useRealBackend) void appendToDisk(id, message)
+        if (!useRealBackend) return
+        void appendToDisk(id, message).then((saved) => {
+          if (saved === false && !message.partial) {
+            useUIStore
+              .getState()
+              .showToast('error', '消息未保存', '关闭对话前请复制需要保留的内容。')
+          }
+        })
       },
 
       persistMeta: (id, patch) => {

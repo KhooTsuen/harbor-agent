@@ -117,6 +117,7 @@ function buildItem(id, meta, messageCount, stat) {
     title: safeTitle(meta?.title),
     mode: typeof meta?.mode === 'string' ? meta.mode : 'pair',
     model: typeof meta?.model === 'string' ? meta.model : '',
+    ...(typeof meta?.modelProviderId === 'string' && meta.modelProviderId ? { modelProviderId: meta.modelProviderId } : {}),
     /** 思考强度档位（low / high / max）；老会话没有就空串 */
     reasoning: typeof meta?.reasoning === 'string' ? meta.reasoning : '',
     /** 老会话没有这个字段，返回空串（前端会补上） */

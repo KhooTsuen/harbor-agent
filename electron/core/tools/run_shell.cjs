@@ -61,6 +61,7 @@ function heartbeatMs() {
 
 module.exports = {
   name: 'run_shell',
+  network: true,
   /* 自检直接调它（不必真发请求），见 scripts/selftest/groups/73-net-policy.mjs */
   networkGuard,
   description:

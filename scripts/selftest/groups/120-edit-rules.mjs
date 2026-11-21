@@ -38,13 +38,25 @@ export async function run() {
 
   /* 注册时收一个假的 ipcMain，把 handle 的登记表抓下来 */
   const registered = {}
-  require(join(ROOT, 'electron/handlers/project-rules.cjs')).register({
-    ipcMain: {
-      handle: (name, fn) => {
-        registered[name] = fn
-      },
-    },
-  })
+  const ipcMain = { handle: (name, fn) => { registered[name] = fn } }
+  const Module = require('node:module')
+  const load = Module._load
+  const handlerPath = require.resolve(join(ROOT, 'electron/handlers/project-rules.cjs'))
+  const workdirPath = require.resolve(join(ROOT, 'electron/handlers/workdir.cjs'))
+  const originals = new Map([handlerPath, workdirPath].map((file) => [file, require.cache[file]]))
+  Module._load = function (request, ...rest) {
+    return request === 'electron' ? { ipcMain } : load.call(this, request, ...rest)
+  }
+  try {
+    for (const file of originals.keys()) delete require.cache[file]
+    require(handlerPath).register({ ipcMain })
+  } finally {
+    Module._load = load
+    for (const [file, cached] of originals) {
+      if (cached) require.cache[file] = cached
+      else delete require.cache[file]
+    }
+  }
 
   reset()
   mkdirSync(SANDBOX, { recursive: true })

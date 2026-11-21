@@ -83,16 +83,35 @@ export async function run() {
   check('这一轮写的东西也在', notice.content.includes('又写了一点'))
   check('不留空段（三个换行）', !notice.content.includes('\n\n\n'))
 
+  group('模型重试 / 最终正文和思考不包含失败分片')
+  const retrying = createTranscript()
+  feeder(retrying).say('上一轮结果')
+  retrying.mergeRound()
+  const events = []
+  const stream = retrying.stream((event) => events.push(event.type))
+  const llm = require(join(ROOT, 'electron/core/llm.cjs'))
+  const { callModel } = require(join(ROOT, 'electron/core/loop-model.cjs'))
+  const original = llm.chatStream
+  try {
+    let attempt = 0
+    llm.chatStream = async ({ onContent, onReasoning }) => {
+      onContent(++attempt === 1 ? '旧正文' : '新正文')
+      onReasoning(attempt === 1 ? '旧思考' : '新思考')
+      if (attempt === 1) throw Object.assign(new Error('fixture'), { status: 500 })
+      return { content: '新正文', reasoning: '新思考', toolCalls: [] }
+    }
+    await callModel({ config: { fallback: { attempts: 1, retryOn: ['server'] } }, provider: { id: 'fixture' },
+      model: 'fixture', messages: [], onAttemptStart: stream.startAttempt, onContent: stream.content, onReasoning: stream.reasoning })
+    check('重试开始通知界面回滚一次', events.filter((kind) => kind === 'stream_reset').length === 1)
+    check('最终只保留上一轮与本轮成功尝试', retrying.soFar().content === '上一轮结果\n\n新正文' && retrying.soFar().reasoning === '新思考')
+  } finally { llm.chatStream = original }
+
   group('逐轮累积 / 接线')
   const loopSrc = read('electron/core/loop.cjs')
   check('★ 每一轮结束都并进总账', loopSrc.includes('transcript.mergeRound()'))
   check(
     '★ 正常收尾回的是**全量**，不是最后一轮',
-    /* 2026-11-08：收尾搬去了 loop-reply.cjs 的 finishTurn（工作/总结分离），
-       纯聊天那条路仍是 soFar(续写新增的那段 || 本轮终稿) —— 全量语义没变，断言跟着搬 */
-    /transcript\.soFar\((reply\.added \|\| )?(rest\.)?result\.content\)/.test(
-      read('electron/core/loop-reply.cjs'),
-    ),
+    /transcript\.soFar\(reply\.text\)/.test(read('electron/core/loop-reply.cjs')),
   )
   check(
     '★ 四条提前结束的路都带上了（暂停 / 撞预算 / 转圈交人 / 轮数到顶）',

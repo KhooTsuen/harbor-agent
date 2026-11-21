@@ -18,8 +18,7 @@ import { join, relative } from 'node:path'
         electron/ 里**，Renderer 只负责画。这条是「不阻塞」的根
      ③ 没有任何 `disabled` 由「Agent 正在跑」决定 —— 跑着的时候按钮照样能点
 
-   唯一的、写明白的例外是 Composer 的 `canSend`：跑着的时候不让你发**新**
-   消息（要先点停止）—— 那是防误操作的**设计决策**，不是界面卡住。
+   Composer 在任务运行时仍允许把可发送的草稿加入当前对话的队列。
    ══════════════════════════════════════════════════════════════ */
 
 const SRC = join(__dirname, '..', '..', '..', 'src')
@@ -94,9 +93,15 @@ describe('AG-009 / Renderer 不阻塞', () => {
     const src =
       readFileSync(join(SRC, 'components', 'chat', 'Composer.tsx'), 'utf8') +
       readFileSync(join(SRC, 'components', 'chat', 'composer', 'useComposerState.ts'), 'utf8')
-    expect(src).toContain('const canSend = hasContent')
-    /* canSend 不再含 !sending —— 排队由 sendMessage 内部按 sendingThreads 判断 */
-    expect(src).not.toContain('const canSend = !sending')
+    expect(src).toMatch(
+      /const sendBlock = sendBlockOf\(\{[^]*?\}\)\s*\/\*[^]*?\*\/[^]*?const canSend = sendBlock === null/,
+    )
+    const sendProps = src.match(/<SendControls\s+([\s\S]*?)onSend=\{submit\}/)?.[1]
+    expect(sendProps).toContain('canSend={canSend}')
+    const controls = readFileSync(join(SRC, 'components/chat/composer/SendControls.tsx'), 'utf8')
+    expect(controls).toMatch(
+      /if \(sending\)[\s\S]*?onClick=\{onSend\}\s+disabled=\{!canSend\}\s+aria-label="排队发送"/,
+    )
   })
 
   it('列表类视图在跑的时候不被卸载（子任务 AG-001 家族的老教训）', () => {

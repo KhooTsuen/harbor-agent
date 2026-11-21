@@ -110,7 +110,7 @@ function explainEmpty(state, stderrTail) {
  *           codexNotices: string[], threadId: string,
  *           codexSegments: Array<{ id: string, text: string }> }>}
  */
-async function chatStreamImpl(options) {
+async function chatStreamImpl(options, reportUsage) {
   const startedAt = Date.now()
   const provider = options.provider && typeof options.provider === 'object' ? options.provider : {}
   const model = String(options.model ?? '')
@@ -143,6 +143,7 @@ async function chatStreamImpl(options) {
       const before = state.text.length
       const segBefore = state.segments.length
       applyEvent(state, event)
+      if (event?.type === 'turn.completed' && state.usage) reportUsage(state.usage)
       const grew = state.text.length - before
       if (grew > 0) {
         if (ttftMs === null) ttftMs = Date.now() - startedAt
@@ -229,12 +230,16 @@ async function chatStreamImpl(options) {
  * 主对话会传 `accounted: true`（那边自己记，知道第几次、发给谁）。
  */
 async function chatStream(options = {}) {
+  require('./limits.cjs').enforce(options.emit)
+  const metrics = require('./token-metrics.cjs')
+  let usage = null
   try {
-    const result = await chatStreamImpl(options)
-    require('./token-metrics.cjs').autoLog(options, result, null)
+    const result = await chatStreamImpl(options, (reported) => { usage = reported })
+    metrics.autoLog(options, result, null)
     return result
   } catch (error) {
-    require('./token-metrics.cjs').autoLog(options, null, error)
+    metrics.withReportedUsage(error, usage)
+    metrics.autoLog(options, null, error)
     throw error
   }
 }

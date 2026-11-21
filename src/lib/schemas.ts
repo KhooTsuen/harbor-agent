@@ -170,6 +170,7 @@ export const SessionMetaSchema = z.object({
   title: z.string(),
   mode: z.string(),
   model: z.string(),
+  modelProviderId: z.string().optional(),
   createdAt: z.number(),
 })
 

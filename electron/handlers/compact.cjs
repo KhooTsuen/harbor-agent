@@ -7,26 +7,23 @@
 
 const config = require('../core/config.cjs')
 const compact = require('../core/compact.cjs')
+const { resolveAux } = require('../core/aux-model.cjs')
+const { withRequestedModel } = require('../core/model-select.cjs')
+const { boundProvider } = require('../core/loop-route.cjs')
 
 function register({ ipcMain }) {
   ipcMain.handle('chat:compact', async (_event, payload) => {
-    /* 压缩可以单独配一个便宜的模型 —— 它只是把长内容揉成摘要 */
-    const scene = require('../core/scene.cjs')
-    const picked = scene.resolve('compact')
-    /*
-     * 会话自己选了模型就听会话的 —— 但**供应商要按这个模型再挑一次**：
-     * 压缩场景默认是「activeProvider + 便宜模型」那套，会话模型属于另一个供应商时
-     * 会把模型名发给不提供它的上游（400）。
-     */
-    const requestedModel = typeof payload?.model === 'string' ? payload.model.trim() : ''
-    const provider = requestedModel
-      ? config.providerForModel(requestedModel) ?? picked.provider
-      : picked.provider
-    if (!provider) return { ok: false, error: '还没有配置供应商' }
-    if (!config.hasKey(provider)) return { ok: false, error: `${provider.name} 还没填 API Key` }
+    const cfg = config.get()
+    const model = (typeof payload?.model === 'string' ? payload.model.trim() : '') || cfg.assistant.model
+    const { config: effective } = withRequestedModel(cfg, model, payload?.modelProviderId)
+    const provider = effective._modelProviderId ? boundProvider(effective) : config.providerForModel(model, cfg)
+    if (effective._modelProviderId && !provider)
+      return { ok: false, error: '当前对话绑定的供应商不可用，未改用其他供应商压缩' }
+    const picked = resolveAux(cfg, { scene: 'compact', provider, model })
+    if (!picked) return { ok: false, error: '当前模型无法压缩对话，请在「模型与服务商 → 场景模型」指定可用的压缩模型' }
 
     try {
-      const model = payload?.model || picked.model
+      const { provider, model } = picked
       /*
        * ★ 2026-10-20：必须把「这个模型能吃多少」传下去。
        *   不给的话内核只会把**整段历史**一次发出去 —— 用户实测 150 万 token 的会话

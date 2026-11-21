@@ -23,6 +23,7 @@ export { applyPauseAfterTurn } from './confirmationPause'
 /** 工具种类 → 用户看得懂的说法 */
 const KIND_TEXT: Record<string, string> = {
   write: '修改文件',
+  'write-exception': '请求临时解除本次写入限制',
   mcp: '调用外部工具',
   risk: '执行命令',
   path: '访问工作目录之外的文件',
@@ -130,9 +131,11 @@ export function askPermissionFor(event: Record<string, unknown>): void {
       String(event.summary ?? ''),
       remembered ? '同意后，「本轮」内同类操作不再询问。' : '',
       perCall ? '外部工具不受本应用控制，「这一次」的同意只对这一次调用有效（下次还会问）。' : '',
-      alwaysAsk
-        ? '这是外部 Codex 经 MCP 发起的写入，「每一次都会单独询问」（不会记住本次同意）。'
-        : '',
+      kind === 'write-exception'
+        ? '只允许这次操作，不会开启后续写入。'
+        : alwaysAsk
+          ? '这是外部 Codex 经 MCP 发起的写入，「每一次都会单独询问」（不会记住本次同意）。'
+          : '',
     ]
       .filter(Boolean)
       .join('\n\n'),

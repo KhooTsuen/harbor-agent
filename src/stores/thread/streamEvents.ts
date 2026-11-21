@@ -263,6 +263,7 @@ export function handleStreamEvent(
       return { handled: true }
     }
     case 'retry':
+    case 'stream_reset':
     case 'boundary':
     case 'budget':
     case 'notice':

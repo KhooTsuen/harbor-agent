@@ -102,7 +102,9 @@ function pauseRunning(where = 'exit') {
   let count = 0
   for (const task of list({ limit: 500 })) {
     if (task.status === 'running' || task.status === 'waiting_user') {
-      update(task.id, { status: 'paused', pausedAt: Date.now(), pauseReason: 'interrupted' })
+      // 启动时只知道最后一次任务落盘的时刻，不能把启动时间当成停手时间。
+      const pausedAt = where === 'startup' ? task.updatedAt || task.createdAt || 0 : Date.now()
+      update(task.id, { status: 'paused', pausedAt, pauseReason: 'interrupted' })
       count += 1
     }
   }

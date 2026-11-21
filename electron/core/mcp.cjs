@@ -31,15 +31,17 @@ function fingerprint(servers) {
   return JSON.stringify(
     servers
       /* network / url / transport 也会决定「要不要拦」→ 必须进指纹，改了才重启 */
-      .map((s) => [s.id, s.command, s.args, s.env, s.enabled, s.network, s.url, s.transport])
+      .map((s) => [s.id, s.name, s.command, s.args, s.env, s.enabled, s.network, s.url, s.transport,
+        s.cwd, s.useBundledNode, s.timeoutMs, s.inheritEnvironment, s.envAllowlist, s.permission])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   )
 }
 
 /** 启动配置里所有 enabled 的服务器 */
-async function startAll(servers) {
+async function startAll(servers, { restart = false } = {}) {
   const next = fingerprint(servers)
-  if (next === lastFingerprint && connections.size > 0) return status()
+  if (!restart && next === lastFingerprint && connections.size > 0 &&
+      [...connections.values()].every((conn) => conn.alive && !conn.error)) return status()
 
   stopAll()
   lastFingerprint = next
@@ -72,14 +74,15 @@ async function startAll(servers) {
       .filter((server) => !blockedIds.has(server.id))
       .map(async (server) => {
         const conn = new McpConnection(server)
+        connections.set(server.id, conn)
         try {
           await conn.start()
-          connections.set(server.id, conn)
+          if (connections.get(server.id) !== conn) return conn.stop()
           log.info(`MCP「${server.id}」已连接，${conn.tools.length} 个工具`)
         } catch (error) {
+          conn.stop()
+          if (connections.get(server.id) !== conn) return
           conn.error = error instanceof Error ? error.message : String(error)
-          /* 失败也留在表里 —— 设置页要显示「为什么没起来」 */
-          connections.set(server.id, conn)
           log.warn(`MCP「${server.id}」启动失败：${conn.error}`)
           /* 记一笔：MCP 起不来用户只看到「工具没了」，而且它平时只落一行 warn */
           observer.record(error, { source: 'mcp', location: server.id, tool: server.id })

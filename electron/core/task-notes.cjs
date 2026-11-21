@@ -15,6 +15,7 @@
 const io = require('./task-io.cjs')
 const redact = require('./redact.cjs')
 const outcome = require('./task-outcome.cjs')
+const preview = (value, limit) => redact.redact(String(value ?? '')).slice(0, limit)
 
 /**
  * Action 落盘前的瘦身（P0-3）。
@@ -72,9 +73,9 @@ function addStep(id, { tool, ok, summary, ms = 0, args, action, error }) {
     tool: String(tool ?? ''),
     ok: ok !== false,
     ms,
-    summary: String(summary ?? '').slice(0, 300),
-    args: args ? redact.scrubLight(args) : undefined,
-    ...(stored ? { action: stored } : {}),
+    summary: preview(summary, 300),
+    args: args ? redact.scrubLight(redact.scrub(args)) : undefined,
+    ...(stored ? { action: redact.scrub(stored) } : {}),
     /*
      * 失败事实（2026-11-02，蓝图阶段 A）：**只存两个标量**，不整份塞进去。
      * 落盘的是「这条命令非零退出，退出码 1」这种可查的事实；原因码让台账
@@ -162,7 +163,7 @@ function addSteering(id, text) {
   const task = io.get(id)
   const said = String(text ?? '').trim()
   if (!task || !said) return null
-  const list = [...(task.steering ?? []), { at: Date.now(), text: said.slice(0, 500) }]
+  const list = [...(task.steering ?? []), { at: Date.now(), text: preview(said, 500) }]
   task.steering = list.slice(-20)
   task.updatedAt = io.monotonicNow()
   io.write(task)
@@ -175,10 +176,10 @@ function checkpoint(id, { label, note = '', files = [], commands = [] } = {}) {
   if (!task) return null
   task.checkpoints.push({
     at: Date.now(),
-    label: String(label ?? '检查点').slice(0, 120),
-    note: String(note ?? '').slice(0, 500),
-    files,
-    commands,
+    label: preview(label ?? '检查点', 120),
+    note: preview(note, 500),
+    files: redact.scrubStorage(files),
+    commands: redact.scrubStorage(commands),
   })
   if (task.checkpoints.length > 50) task.checkpoints = task.checkpoints.slice(-50)
   task.updatedAt = io.monotonicNow()
@@ -189,7 +190,7 @@ function checkpoint(id, { label, note = '', files = [], commands = [] } = {}) {
 function fail(id, error) {
   const task = io.get(id)
   if (!task) return null
-  task.errors.push({ at: Date.now(), message: String(error).slice(0, 500) })
+  task.errors.push({ at: Date.now(), message: preview(error, 500) })
   task.status = 'failed'
   task.updatedAt = io.monotonicNow()
   io.write(task)

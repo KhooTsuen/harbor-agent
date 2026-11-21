@@ -37,7 +37,15 @@ function createTranscript() {
      * 两个回调从各一行变成各四行就超了。
      */
     stream(emit) {
+      const before = { content: roundSaid, reasoning: roundThought }
+      let sequence = 0
       return {
+        startAttempt() {
+          if (sequence++ === 0) return
+          roundSaid = before.content
+          roundThought = before.reasoning
+          emit({ type: 'stream_reset' })
+        },
         content(text) {
           roundSaid += text
           emit({ type: 'content', text })

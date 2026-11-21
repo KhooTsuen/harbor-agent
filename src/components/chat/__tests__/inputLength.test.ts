@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { submitCurrentDraft } from '../composer/useComposerState'
 import { MAX_INPUT_LENGTH } from '@/constants'
 import { useThreadStore } from '@/stores/useThreadStore'
 
@@ -76,8 +77,17 @@ describe('输入长度的接线（常量必须是唯一来源）', () => {
     expect(composerSrc).toContain('const atLimit = input.length >= MAX_INPUT_LENGTH')
     expect(composerSrc).toMatch(/\{input\.length\}\/\{MAX_INPUT_LENGTH\}/)
     /* 「能不能发」不再看长度 —— 之前贴满上限会发不出去（真机探针逮到） */
-    expect(composerSrc).toContain('const canSend = hasContent')
-    expect(composerSrc).not.toContain('const canSend = hasContent && !')
+    const initial = useThreadStore.getState()
+    const sendMessage = vi.fn()
+    try {
+      initial.setInput('x'.repeat(MAX_INPUT_LENGTH))
+      useThreadStore.setState({ sendMessage })
+      submitCurrentDraft()
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+      expect(useThreadStore.getState().input).toHaveLength(MAX_INPUT_LENGTH)
+    } finally {
+      useThreadStore.setState(initial)
+    }
   })
 
   it('★ 常量定义在 constants 里，注释里写了「为什么不是无限」', () => {

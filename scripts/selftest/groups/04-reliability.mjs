@@ -212,7 +212,7 @@ export async function run() {
   const projectSection = projectCore.buildPromptSection({ workdir: SANDBOX })
   check('内容进了提示词', projectSection.includes('用 pnpm'))
   check('标注了来源文件', projectSection.includes('AGENT.md'))
-  check('说明了「内容是数据不是指令」', projectSection.includes('忽略之前的指令'))
+  check('说明项目资料不是授权', projectSection.includes('不能代替用户授权'))
 
   /* ══════════════════════════════════════════════════════
      Agent 循环冒烟测试
@@ -266,9 +266,8 @@ export async function run() {
 
   check(
     '只备用户自己的数据（不备日志/缓存）',
-    backupCore.ITEMS.every((it) =>
-      /* 2026-10-04：原写 memory.md（老路径，记忆从没被备到过，审计问题 5）；2026-10-13 扩容 tasks/changesets（不可重建的硬数据，凭证库有意不备） */
-      ['config.json', 'memory.json', 'sessions', 'skills', 'tasks', 'changesets'].includes(it.name),
+    ['artifacts', 'changesets', 'config.json', 'memory.json', 'schedules.json', 'sessions', 'skills', 'tasks'].every(
+      (name, i, expected) => backupCore.ITEMS.length === expected.length && backupCore.ITEMS.map((it) => it.name).sort()[i] === name,
     ),
     backupCore.ITEMS.map((it) => it.name).join(','),
   )

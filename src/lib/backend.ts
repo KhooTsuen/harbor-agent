@@ -68,16 +68,12 @@ export async function resetConfig(): Promise<AppConfig | null> {
   }
 }
 
-/* ── 工作目录 ─────────────────────────────────────────────── */
-
-/* 工作目录相关（从 backend 拆出去过，免得这个文件过 300 行）*/
 export { chooseFolder, getWorkdir, pickWorkdir } from './workdirApi'
 
 export { listProviderModels, pingProvider } from './providerApi'
 
 /* ── 对话 ─────────────────────────────────────────────────── */
 
-/* 订阅类（subscribeChatEvents / subscribePluginChanges）在 lib/subscriptions.ts */
 export { subscribeChatEvents, subscribePluginChanges } from './subscriptions'
 
 export async function sendChat(
@@ -132,6 +128,7 @@ export async function createSession(options?: {
   title?: string
   mode?: string
   model?: string
+  modelProviderId?: string
   /** 这条会话的工作目录；'' = 明确不属于任何文件夹 */
   workdir?: string
   reasoning?: string
@@ -156,8 +153,8 @@ export async function loadSession(id: string): Promise<SessionDetail | null> {
   }
 }
 
-export async function appendMessage(id: string, message: StoredMessage): Promise<void> {
-  if (!bridge) return
+export async function appendMessage(id: string, message: StoredMessage): Promise<boolean> {
+  if (!bridge) return false
   try {
     const result = await bridge.appendMessage(id, message)
     if (message.collaboration) {
@@ -165,9 +162,11 @@ export async function appendMessage(id: string, message: StoredMessage): Promise
       if (result.ok) logAction('collaboration.persist.ack', detail)
       else logError('collaboration.persist.failed', detail)
     }
+    return result.ok
   } catch {
     if (message.collaboration)
       logError('collaboration.persist.failed', String(message.execId ?? message.key))
+    return false
   }
 }
 
@@ -177,6 +176,7 @@ export async function updateSessionMeta(
     title?: string
     mode?: string
     model?: string
+    modelProviderId?: string
     workdir?: string
     /** 思考强度档位（low / high / max） */
     reasoning?: string
@@ -256,6 +256,7 @@ export async function pickJsonFile(): Promise<{
 /** 生成对话摘要（压缩用） */
 export async function compactChat(payload: {
   model?: string
+  modelProviderId?: string
   messages: Array<{ role: string; content: string }>
 }): Promise<{ ok: boolean; summary?: string; error?: string }> {
   if (!bridge) return { ok: false, error: '浏览器预览不支持真实压缩，请使用桌面版' }

@@ -6,6 +6,7 @@ import { isDone, textOf } from './PlanCard'
 import { toolLabel } from '@/lib/agentActivity'
 import { cn } from '@/lib/utils'
 import { STATUS_CLASS } from '@/lib/statusLanguage'
+import { pendingToolStep } from './taskCenterModel'
 
 /* ══════════════════════════════════════════════════════════════
    进度时间线（AG-005）
@@ -144,7 +145,8 @@ export function ProgressTimeline({ phases, steps, plan }: ProgressTimelineProps)
         </button>
       )}
       {visible.map((step, index) => {
-        const state = step.ok ? 'done' : 'failed'
+        const pending = pendingToolStep(step)
+        const state = pending ? 'todo' : step.ok ? 'done' : 'failed'
         const detail = firstLine(step.summary)
         return (
           <div key={`${step.at}-${index}`} className="flex items-start gap-2">
@@ -154,8 +156,9 @@ export function ProgressTimeline({ phases, steps, plan }: ProgressTimelineProps)
             <span className={cn('min-w-0', DOT_TEXT[state])}>
               {/* 人名话（原名放 title 里）—— AG-005 留下的「显示 list_dir」已修 */}
               <span title={step.tool}>{toolLabel(step.tool)}</span>
+              {pending ? <span className="ml-1.5">结果不明</span> : null}
               {/* 失败的那行把原因摆出来（要求里写了「失败步骤保留原因」） */}
-              {detail && (
+              {!pending && detail && (
                 <span className={cn('ml-1.5', step.ok ? 'text-fg-tertiary' : '')}>
                   {step.ok ? detail : `失败：${detail}`}
                 </span>

@@ -86,7 +86,7 @@ function planEmpty(task) {
 /** 这次会不会覆盖一个已经存在的文件 —— 「不可逆」的客观定义 */
 function overwrites(args, ctx) {
   try {
-    const file = resolvePath(String(args?.path ?? ''), ctx.workdir, ctx)
+    const file = resolvePath(String(args?.path ?? ''), ctx.workdir, { ...ctx, consumeOnce: false })
     return Boolean(file) && fs.existsSync(file)
   } catch {
     /* 路径都解不出来：交给下游的路径授权去报错，这里不拦 */
@@ -106,7 +106,7 @@ const ASK_TEXT = [
   '拦下了：这次要**覆盖一个已经存在的文件**（原内容会被冲掉），但本任务还没问过用户。',
   '设置里「开工前先问清楚」是开着的，这一步是内核拦的（不是提示）。',
   '先调 `ask_user({ gate: true, question: "..." })` 把「要改哪个文件、改成什么样」摆出来，等用户点头。',
-  '用户点了「执行」之后重发这次调用即可；他要是不点，就停手，别换个写法绕过去。',
+  '用户点了「执行」之后重发这次调用即可；他要是不点，就停手，别换个说法重试。',
 ].join('\n')
 
 /**
@@ -150,7 +150,7 @@ function check({ name, args, ctx, switches }) {
    *   → `lastUserText` 换了 → 又拦一次。授权的作用域是**这件事**，不是**这一句**。
    *   撤销只有一种：他自己说停手 / 这轮只读（`noWriteIn` 命中时 noteGrant 会清掉）。
    */
-  const userGranted = grantsWriteIn(ctx?.lastUserText) || sessionGranted(ctx?.sessionId)
+  const userGranted = Boolean(ctx?.approvedWriteTarget) || grantsWriteIn(ctx?.lastUserText) || sessionGranted(ctx?.sessionId)
 
   /* C 闸：覆盖已有文件 = 不可逆。问过一次就不再管（用户点头就是点头了）。 */
   if (!userGranted && !st.asked && !st.blockAsk && on('clarifyFirst') && overwrites(args, ctx)) {

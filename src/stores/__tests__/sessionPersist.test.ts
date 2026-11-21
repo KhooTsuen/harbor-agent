@@ -40,7 +40,7 @@ vi.mock('@/lib/backend', async (importOriginal) => {
     confirmChat: async () => {},
     appendMessage: async (id: string, message: Record<string, unknown>) => {
       h.appended.push({ id, message })
-      return { ok: true }
+      return true
     },
     /* 读盘由用例自己决定什么时候返回 —— 竞态就是这么造出来的 */
     loadSession: async (id: string) =>
@@ -58,6 +58,15 @@ import { mergeThreads } from '../app/diskActions'
 function emitFromBackend(event: Record<string, unknown>): void {
   const requestId = h.sent?.requestId ?? ''
   for (const listener of [...h.listeners]) listener({ requestId, ...event })
+}
+
+async function completeTurn(threadId: string, ...events: Record<string, unknown>[]): Promise<void> {
+  /* runElectronTurn 等发送应答，不等流结束；先让订阅和真实的 requestId 就绪。 */
+  await runElectronTurn(threadId, 'hi', () => {})
+  expect(h.sent?.requestId).toBeTruthy()
+  expect(h.listeners).toHaveLength(1)
+  for (const event of events) emitFromBackend(event)
+  expect(h.listeners).toHaveLength(0)
 }
 
 function userMessage(threadId: string, content: string) {
@@ -83,15 +92,15 @@ describe('会话落盘 / 助手回复', () => {
 
   it('★ done 之后助手回复会写进会话', async () => {
     const threadId = useAppStore.getState().activeThreadId
-    const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await completeTurn(
+      threadId,
+      { type: 'content', text: '好的' },
+      { type: 'done', content: '好的' },
+    )
 
-    emitFromBackend({ type: 'content', text: '好的' })
-    emitFromBackend({ type: 'done', content: '好的' })
-    await pending
-
-    const reply = h.appended.find((item) => item.message.role === 'assistant')
+    const reply = h.appended.find(
+      (item) => item.message.role === 'assistant' && !item.message.partial,
+    )
     expect(reply).toBeTruthy()
     expect(reply?.id).toBe(threadId)
     expect(reply?.message.content).toBe('好的')
@@ -99,37 +108,24 @@ describe('会话落盘 / 助手回复', () => {
 
   it('aborted 也存（用户自己按停，半截也算结果）', async () => {
     const threadId = useAppStore.getState().activeThreadId
-    const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
+    await completeTurn(threadId, { type: 'content', text: '半截' }, { type: 'aborted' })
 
-    emitFromBackend({ type: 'content', text: '半截' })
-    emitFromBackend({ type: 'aborted' })
-    await pending
-
-    expect(h.appended.some((item) => item.message.role === 'assistant')).toBe(true)
+    const reply = h.appended.find(
+      (item) => item.message.role === 'assistant' && !item.message.partial,
+    )
+    expect(reply).toMatchObject({ id: threadId, message: { content: '半截', aborted: true } })
   })
 
   it('error 不存 —— 报错不该当历史喂回模型', async () => {
     const threadId = useAppStore.getState().activeThreadId
-    const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
-
-    emitFromBackend({ type: 'error', message: '炸了' })
-    await pending
+    await completeTurn(threadId, { type: 'error', message: '炸了' })
 
     expect(h.appended.some((item) => item.message.role === 'assistant')).toBe(false)
   })
 
   it('空回复不写空消息', async () => {
     const threadId = useAppStore.getState().activeThreadId
-    const pending = runElectronTurn(threadId, 'hi', () => {})
-    await Promise.resolve()
-    await Promise.resolve()
-
-    emitFromBackend({ type: 'done', content: '' })
-    await pending
+    await completeTurn(threadId, { type: 'done', content: '' })
 
     expect(h.appended.some((item) => item.message.role === 'assistant')).toBe(false)
   })

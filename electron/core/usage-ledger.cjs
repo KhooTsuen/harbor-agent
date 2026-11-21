@@ -1,5 +1,5 @@
 /**
- * 用量账本：**把 token-metrics.jsonl 读进内存**（异步 + 增量）
+ * 用量账本：异步、增量读取当前卷和仍保留的上一卷。
  *
  * 从 `token-metrics.cjs` 的 `summarize` 里分出来的 —— 那个函数每次调用都
  * `readFileSync` + 把**整个文件**逐行 `JSON.parse`。账本涨到几万行之后，
@@ -44,7 +44,7 @@ function trim(raw) {
   return raw
 }
 
-const cache = {
+const emptyCache = () => ({
   file: '',
   /** 已消费到的字节偏移（也是下一次增量读的起点） */
   offset: 0,
@@ -53,7 +53,10 @@ const cache = {
   ino: -1,
   birthMs: -1,
   rows: [],
-}
+})
+const cache = emptyCache()
+const archived = emptyCache()
+let combined = []
 
 /** 进行中的读取（并发去重，见 loadRows 的说明） */
 let inflight = null
@@ -103,18 +106,56 @@ async function loadRows() {
 }
 
 async function doLoad() {
-  /* ★ 记下这一轮的身份：读完时若已经被 reset 过，这批结果就作废
-     （否则会把旧内容 concat 进新缓存 —— 行数和偏移都对不上，查询返回少掉的数据） */
-  const gen0 = generation
-  let gen = gen0
+  const gen = generation
   const file = metrics.file()
-  let stat = null
+  const previous = `${file}.1`
+  /* 两个文件之间可能发生轮转。检查上一卷的身份：不能把同一卷当新、旧各加一遍。 */
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const snapshot = await statFile(previous)
+    const [oldRows, activeRows] = await Promise.all([
+      loadFile(archived, previous, snapshot, gen),
+      statFile(file).then((stat) => loadFile(cache, file, stat, gen)),
+    ])
+    if (gen !== generation) return combined
+    const after = await statFile(previous)
+    if (gen !== generation) return combined
+    if (!sameSnapshot(snapshot, after)) {
+      Object.assign(cache, emptyCache())
+      Object.assign(archived, emptyCache())
+      continue
+    }
+    if (publishedOld !== oldRows || publishedActive !== activeRows) {
+      publishedOld = oldRows
+      publishedActive = activeRows
+      combined = oldRows.length > 0 ? oldRows.concat(activeRows) : activeRows
+      version += 1
+    }
+    return combined
+  }
+  return combined
+}
+
+let publishedOld = null
+let publishedActive = null
+
+async function statFile(file) {
   try {
-    stat = await fsp.stat(file)
+    return await fsp.stat(file)
   } catch {
-    /* 账本还不存在 = 一行都没有 */
-    reset()
-    return []
+    return null
+  }
+}
+
+function sameSnapshot(a, b) {
+  return a === b || !!(a && b && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs &&
+    a.size === b.size && a.mtimeMs === b.mtimeMs)
+}
+
+async function loadFile(cache, file, stat, gen) {
+  if (gen !== generation) return cache.rows
+  if (!stat) {
+    if (cache.file) Object.assign(cache, emptyCache())
+    return cache.rows
   }
 
   const sameFile = cache.file === file
@@ -133,8 +174,7 @@ async function doLoad() {
       (cache.birthMs > 0 && Number(stat.birthtimeMs) > 0 && Number(stat.birthtimeMs) !== cache.birthMs))
 
   if (!sameFile || shrank || rewritten || swapped) {
-    reset()
-    gen = generation
+    Object.assign(cache, emptyCache())
     cache.file = file
   }
   cache.ino = Number(stat.ino) || 0
@@ -152,8 +192,7 @@ async function doLoad() {
     return cache.rows
   }
   if (overwritten) {
-    reset()
-    gen = generation
+    Object.assign(cache, emptyCache())
     cache.file = file
     cache.ino = Number(stat.ino) || 0
     cache.birthMs = Number(stat.birthtimeMs) || 0
@@ -174,28 +213,29 @@ async function doLoad() {
       const block = 1024 * 1024
       /* Buffer 复用：18 次分配 1MB 比 18 次重新分配省一半时间 */
       const buffer = Buffer.allocUnsafe(block)
-      let carry = ''
+      let carry = Buffer.alloc(0)
       for (;;) {
         const length = Math.min(block, Math.max(0, stat.size - pos))
         if (length <= 0) break
         const { bytesRead } = await handle.read(buffer, 0, length, pos)
         if (bytesRead <= 0) break
         pos += bytesRead
-        const chunkText = buffer.toString('utf8', 0, bytesRead)
-        /* carry 为空时直接用它，省掉一次 1MB 的字符串拼接复制 */
-        const text = carry ? carry + chunkText : chunkText
-        const cut = text.lastIndexOf('\n')
+        const chunk = buffer.subarray(0, bytesRead)
+        const data = carry.length ? Buffer.concat([carry, chunk]) : chunk
+        const cut = data.lastIndexOf(10)
         if (cut < 0) {
           /* 整块都没有换行（超长行）：攒着，下一块继续 */
-          carry = text
-          consumed = pos - Buffer.byteLength(carry, 'utf8')
+          carry = Buffer.from(data)
+          consumed = pos - carry.length
           continue
         }
+        /* 按字节找行边界，再解码；UTF-8 字符不会在两个块间被替换成 U+FFFD。 */
+        const text = data.toString('utf8', 0, cut + 1)
         /* ★ 直接在 text 上逐行扫（不先 slice 出 body，省一次 1MB 复制） */
         let start = 0
         for (;;) {
           const nl = text.indexOf('\n', start)
-          if (nl < 0 || nl > cut) break
+          if (nl < 0) break
           if (nl > start) {
             try {
               const one = JSON.parse(text.substring(start, nl))
@@ -206,8 +246,8 @@ async function doLoad() {
           }
           start = nl + 1
         }
-        carry = text.substring(cut + 1)
-        consumed = pos - Buffer.byteLength(carry, 'utf8')
+        carry = Buffer.from(data.subarray(cut + 1))
+        consumed = pos - carry.length
         /* 让出事件循环：这是「不阻塞主进程」的落地方式 */
         await new Promise((resolve) => setImmediate(resolve))
       }
@@ -224,25 +264,22 @@ async function doLoad() {
   if (added.length > 0) cache.rows = cache.rows.length ? cache.rows.concat(added) : added
   cache.offset = consumed
   cache.mtimeMs = stat.mtimeMs
-  if (added.length > 0) version += 1
   return cache.rows
 }
 
 function reset() {
-  cache.file = ''
-  cache.offset = 0
-  cache.mtimeMs = 0
-  cache.ino = -1
-  cache.birthMs = -1
-  cache.rows = []
-  inflight = null
+  Object.assign(cache, emptyCache())
+  Object.assign(archived, emptyCache())
+  publishedOld = null
+  publishedActive = null
+  combined = []
   version += 1
   generation += 1
 }
 
 /** 当前缓存了多少行（诊断 / 测试用） */
 function info() {
-  return { file: cache.file, offset: cache.offset, rows: cache.rows.length, version }
+  return { file: cache.file, offset: cache.offset, rows: combined.length, version }
 }
 
 /**

@@ -11,7 +11,7 @@
  */
 
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 
@@ -19,6 +19,46 @@ const require = createRequire(import.meta.url)
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const paths = require(join(ROOT, 'electron/core/paths.cjs'))
+const fullEntry = process.argv[1] && resolve(process.argv[1]) === join(ROOT, 'scripts', 'selftest.mjs')
+const dataRoot = join(ROOT, 'data')
+const runsRoot = join(dataRoot, 'harbor-test', 'runs')
+const explicit = process.env.HARBOR_UNIT_TEST === '1' && process.env.HARBOR_UNIT_TEST_DATA_DIR
+const isolated = explicit ? resolve(explicit) : fullEntry ? join(dataRoot, 'selftest-data') : ''
+if (!isolated || (explicit && dirname(isolated) !== runsRoot) || paths.DIRS.data !== isolated) {
+  throw new Error('拒绝自检：必须从官方入口启动，或显式指定 data/harbor-test/runs 下的独占运行目录。')
+}
+const realRoot = realpathSync(ROOT)
+function plainDir(dir) {
+  const canonical = join(realRoot, dir.slice(ROOT.length + 1))
+  if (!lstatSync(dir).isDirectory() || realpathSync(dir) !== canonical) {
+    throw new Error(`拒绝自检：目录不是隔离根下的普通目录：${dir}`)
+  }
+}
+function ensureParents() {
+  for (const dir of explicit ? [dataRoot, dirname(runsRoot), runsRoot] : [dataRoot]) {
+    try { mkdirSync(dir) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    plainDir(dir)
+  }
+}
+let owned = null
+function assertOwned() {
+  if (!owned || paths.DIRS.data !== isolated) throw new Error('拒绝自检：未拥有当前隔离目录。')
+  plainDir(isolated)
+  const current = lstatSync(isolated, { bigint: true })
+  if (owned.dev !== current.dev || owned.ino !== current.ino || owned.birthtimeNs !== current.birthtimeNs) {
+    throw new Error('拒绝自检：运行目录已被替换。')
+  }
+}
+// 模块加载前检查已存在的目录；拒绝复用旧目录，不调用真实数据位置的解析分支。
+for (const dir of explicit ? [dataRoot, dirname(runsRoot), runsRoot] : [dataRoot]) {
+  if (existsSync(dir)) plainDir(dir)
+}
+try {
+  lstatSync(isolated)
+  throw new Error(`拒绝自检：运行目录已存在：${isolated}`)
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
 const configModule = require(join(ROOT, 'electron/core/config.cjs'))
 const session = require(join(ROOT, 'electron/core/session.cjs'))
 const tools = require(join(ROOT, 'electron/core/tools/index.cjs'))
@@ -59,16 +99,11 @@ const memSim = require(join(ROOT, 'electron/core/memory-similarity.cjs'))
  *   injected-outside.txt / injected-outside-full.txt / selftest-outside-secret.txt）。
  *   放在隔离目录下，`SANDBOX/..` 同样是隔离路径，`cleanupSelftest` 会一并删掉。
  */
-const SANDBOX = join(paths.DIRS.data, 'selftest-workspace')
-
-/*
- * data/ 是 .gitignore 里的（应用运行时才建），干净 clone 里**没有**这个目录。
- * 而有些测试在 import 阶段就会往 data/ 里写东西（setupSandbox 还没被调到），
- * 于是“本地好好的、CI 上 ENOENT”。在模块加载时先把 data/ 建出来。
- */
-mkdirSync(join(ROOT, 'data'), { recursive: true })
+const SANDBOX = join(isolated, 'selftest-workspace')
 
 function setupSandbox() {
+  assertOwned()
+  if (existsSync(SANDBOX)) plainDir(SANDBOX)
   rmSync(SANDBOX, { recursive: true, force: true })
   mkdirSync(SANDBOX, { recursive: true })
   writeFileSync(join(SANDBOX, 'hello.txt'), 'line one\nline two\nline three\n', 'utf8')
@@ -86,17 +121,20 @@ function setupSandbox() {
  * dataDir()），config / 凭证 / 会话 / 任务 / 事件 / 技能全落那儿，**绝不碰用户真数据**。
  */
 function prepareSelftest() {
-  const dir = paths.DIRS.data
-  rmSync(dir, { recursive: true, force: true })
+  ensureParents()
+  mkdirSync(isolated)
+  owned = lstatSync(isolated, { bigint: true })
+  assertOwned()
   paths.ensureDirs()
-  console.log(`自检数据目录（隔离，不碰用户真数据）：${dir}\n`)
+  console.log(`自检数据目录（隔离，不碰用户真数据）：${isolated}\n`)
   setupSandbox()
 }
 
 /** 自检跑完的清理：沙箱 + 隔离数据目录一起删 */
 function cleanupSelftest() {
-  rmSync(SANDBOX, { recursive: true, force: true })
-  rmSync(paths.DIRS.data, { recursive: true, force: true })
+  assertOwned()
+  rmSync(isolated, { recursive: true, force: true })
+  owned = null
 }
 
 /*

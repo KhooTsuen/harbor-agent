@@ -1,44 +1,6 @@
-/**
- * 真机验收：**前置检查 + 汇总报告**
- *
- * 从 `acceptance.mjs` 拆出来的（那边到 378 行，硬约束 #2 = 300）：驱动只管
- * 「起应用、发消息、等结束」，这里管两件独立的事 —— 开跑之前的前置检查、跑完的汇总与退出码。
- *
- * 为什么要前置检查（2026-10-02 用户批准的「假红/假绿」方案第 ④ 条）：
- * 前置不成立时，整轮会白跑，或者更糟 —— **只读类用例照样判 ✅**（模型根本没跑起来）。
- * 那次「假绿」就是这么来的。所以宁可直接拒绝开始。
- */
-
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tally } from './acceptance-verdict.mjs'
-
-/**
- * 启动应用**之前**能查的三条前置，返回「哪几条不成立」（空数组 = 可以开跑）。
- *
- * @param {{ data: string, sandbox: string }} ctx
- */
-export function preflightBad({ data, sandbox }) {
-  const bad = []
-  try {
-    const cfg = JSON.parse(readFileSync(join(data, 'config.json'), 'utf8'))
-    const workdir = String(cfg?.general?.workdir ?? '')
-    if (!workdir) bad.push('config.json 的 general.workdir 是空的（新建对话会弹原生选择框）')
-    else if (resolve(workdir) !== resolve(sandbox)) bad.push(`general.workdir=${workdir} 不等于沙箱 ${sandbox}`)
-  } catch (error) {
-    bad.push(`读不到 config.json：${String(error.message).slice(0, 60)}`)
-  }
-  try {
-    const cred = JSON.parse(readFileSync(join(data, 'credentials.json'), 'utf8'))
-    if (cred?.backend !== 'safeStorage') bad.push(`credentials.json 的 backend=${cred?.backend}（不是 safeStorage）`)
-    if (!Object.keys(cred?.entries ?? {}).length) bad.push('credentials.json 里没有任何凭证条目')
-  } catch (error) {
-    bad.push(`读不到 credentials.json：${String(error.message).slice(0, 60)}`)
-  }
-  if (!existsSync(join(data, 'chromium', 'Local State')))
-    bad.push('缺 data/chromium/Local State（safeStorage 的密钥在里面）')
-  return bad
-}
 
 /**
  * 打印汇总、落盘两份产物，返回退出码。

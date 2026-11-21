@@ -24,6 +24,7 @@ export function buildSendPayload(opts: {
   sessionId: string
   /** 这条会话自己选的模型；空/未选 = 交给内核用全局默认 */
   model?: string
+  modelProviderId?: string
   projectId?: string
   temporary?: boolean
   threadSettings?: SendPayload['threadSettings']
@@ -46,6 +47,7 @@ export function buildSendPayload(opts: {
      *   thread.model，内核以前从不读它 —— 「新建对话选了 gpt，实际还是 deepseek-flash」。
      */
     ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.model && opts.modelProviderId ? { modelProviderId: opts.modelProviderId } : {}),
     messages: opts.messages,
     sessionId: opts.sessionId,
     projectId: opts.projectId,

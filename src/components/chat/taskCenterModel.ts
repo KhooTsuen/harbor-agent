@@ -56,17 +56,25 @@ export interface ExecSummary {
   steps: number
   ok: number
   failed: number
+  pending?: number
   checkpoints: number
   files: number
 }
 
+export function pendingToolStep(step: TaskRecord['steps'][number]): boolean {
+  return (
+    'intent' in step && Boolean(step.intent) && (!('completed' in step) || step.completed !== true)
+  )
+}
+
 export function execSummary(task: TaskRecord): ExecSummary {
-  const steps = task.steps ?? []
+  const steps = (task.steps ?? []).filter((step) => !pendingToolStep(step))
   const failed = steps.filter((step) => step.ok === false).length
   return {
     steps: steps.length,
     ok: steps.length - failed,
     failed,
+    pending: (task.steps?.length ?? 0) - steps.length,
     checkpoints: (task.checkpoints ?? []).length,
     files: (task.changedFiles ?? []).length,
   }
@@ -79,10 +87,14 @@ export function execSummary(task: TaskRecord): ExecSummary {
  * （那和计划那个卡死的 `0/M` 一样，只会让人以为「它没动」）。
  */
 export function execProgressLabel(exec: ExecSummary): string {
-  if (exec.steps === 0) return ''
-  return exec.failed > 0
-    ? `已执行 ${exec.steps} 步（${exec.failed} 次失败）`
-    : `已执行 ${exec.steps} 步`
+  const done = exec.steps ? `已执行 ${exec.steps} 步` : ''
+  const details = [
+    exec.failed ? `${exec.failed} 次失败` : '',
+    exec.pending ? `${exec.pending} 步结果不明` : '',
+  ]
+    .filter(Boolean)
+    .join('，')
+  return done && details ? `${done}（${details}）` : done || details
 }
 
 /**

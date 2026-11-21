@@ -21,6 +21,7 @@
 
 module.exports = {
   name: 'run_project_test',
+  network: true,
 
   description:
     '在用户**指定项目的根目录**里执行用户**预先配置好**的一条测试命令并返回真实结果。' +

@@ -13,8 +13,7 @@
  *   `config.assistant.model`。注入一处，就全都跟着换；传参数则要每处都记得传，
  *   漏一处就是「某些环节用了 A 模型、某些环节用了 B 模型」——比不修更难查。
  *
- * 供应商不用在这里挑：`loop-route.providerForRun` 会按**模型**再挑一次
- * （`activeProvider()` 不看模型，正是那个坑）。
+ * 只在本轮配置里保留显式供应商 ID。运行入口核对绑定，旧请求继续按模型名解析。
  *
  * 空串 / 没带 = 用全局，保持原行为。
  */
@@ -24,8 +23,22 @@
  * @param {unknown} payloadModel 请求里带的会话级模型
  * @returns {{ config: object, model: string, scoped: boolean }}
  */
-function withRequestedModel(config, payloadModel) {
+function withRequestedModel(config, payloadModel, payloadProviderId) {
   const requested = typeof payloadModel === 'string' ? payloadModel.trim() : ''
+  const providerId = typeof payloadProviderId === 'string' ? payloadProviderId.trim() : ''
+  if (providerId) {
+    return {
+      config: {
+        ...config,
+        assistant: { ...config.assistant, model: requested },
+        _modelProviderId: providerId,
+        router: { ...config.router, enabled: false },
+        fallback: { ...config.fallback, enabled: false },
+      },
+      model: requested,
+      scoped: true,
+    }
+  }
   if (!requested) {
     return { config, model: String(config?.assistant?.model ?? ''), scoped: false }
   }

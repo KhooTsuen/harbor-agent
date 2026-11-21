@@ -9,7 +9,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { confirmDeleteThread } from '@/lib/confirmDeleteThread'
 import { useAppStore } from '@/stores/useAppStore'
 import { useConfigStore } from '@/stores/useConfigStore'
-import { useThreadStore } from '@/stores/useThreadStore'
+import { submitCurrentDraft } from '@/components/chat/composer/useComposerState'
 import { matchCombo } from '@/lib/utils'
 import { useBackendSubscriptions } from '@/hooks/useBackendSubscriptions'
 import { useApplyAppearance } from '@/hooks/useApplyAppearance'
@@ -59,8 +59,6 @@ function MainApp() {
   const permissionOpen = useUIStore((s) => s.permission !== null)
   const setActiveRightTab = useUIStore((s) => s.setActiveRightTab)
   const activeRightTab = useUIStore((s) => s.activeRightTab)
-
-  const sendMessage = useThreadStore((s) => s.sendMessage)
 
   /* AG-042：底部面板开合搬进 store（任务行的「查看 Tool」要能打开它），初值取上次的状态 */
   const bottomOpen = useUIStore((s) => s.bottomPanelOpen)
@@ -166,8 +164,18 @@ function MainApp() {
 
       /* Cmd/Ctrl+Enter 发送（sendOnEnter 关掉时是唯一的发送方式） */
       if (matchCombo(event, shortcut('send', 'mod+enter'))) {
+        if (
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          permissionOpen ||
+          commandPaletteOpen ||
+          settingsOpen ||
+          showOnboarding
+        )
+          return
         event.preventDefault()
-        sendMessage()
+        submitCurrentDraft()
       }
     },
     [
@@ -177,7 +185,7 @@ function MainApp() {
       createThread,
       openSettings,
       permissionOpen,
-      sendMessage,
+      showOnboarding,
       setActiveRightTab,
       setBottomOpen,
       setCommandPaletteOpen,

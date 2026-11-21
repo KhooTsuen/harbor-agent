@@ -39,15 +39,14 @@ function normalizeCollab(input) {
  *   mode?: string,
  *   model?: string,
  *   workdir?: string,
- *   reasoning?: unknown,
- *   threadSettings?: unknown,
- *   collab?: unknown,
+ *   reasoning?: unknown, threadSettings?: unknown, collab?: unknown, modelProviderId?: string,
  * }} options
  */
 function create({
   title = '新对话',
   mode = 'pair',
   model = '',
+  modelProviderId = '',
   workdir = '',
   reasoning,
   threadSettings,
@@ -79,6 +78,7 @@ function create({
     title: safeTitle(title),
     mode,
     model,
+    ...(model && typeof modelProviderId === 'string' && modelProviderId.trim() ? { modelProviderId: modelProviderId.trim() } : {}),
     /* 思考强度档位（low / high / max）—— 和 mode/model 一样随会话落盘 */
     ...(reasoning ? { reasoning: String(reasoning) } : {}),
     /*
@@ -97,7 +97,8 @@ function create({
 
 /** 追加一条 JSONL 事件；和整体重写共用 session-io 的唯一序列化入口。 */
 function appendEvent(file, event) {
-  fs.appendFileSync(file, `${serializeLine(event)}\n`, 'utf8')
+  /* 前置换行隔开崩溃留下的半行；与事件一起追加，不先读文件尾再判定。读端跳过空行。 */
+  fs.appendFileSync(file, `\n${serializeLine(event)}\n`, 'utf8')
 }
 
 function appendState(id, state) {
@@ -196,12 +197,17 @@ function updateMeta(id, patch) {
 
   if (patch.title !== undefined) meta.title = safeTitle(patch.title)
   if (patch.mode !== undefined) meta.mode = String(patch.mode)
-  if (patch.model !== undefined) meta.model = String(patch.model)
+  if (patch.model !== undefined) {
+    if (meta.model !== String(patch.model)) delete meta.modelProviderId
+    meta.model = String(patch.model)
+  }
+  if (patch.modelProviderId !== undefined) {
+    if (meta.model && typeof patch.modelProviderId === 'string' && patch.modelProviderId.trim()) meta.modelProviderId = patch.modelProviderId.trim()
+    else delete meta.modelProviderId
+  }
   if (patch.workdir !== undefined) meta.workdir = String(patch.workdir)
-  /* 思考强度档位（low/high/max）—— 以前不在白名单里，所以选了也存不下来 */
   if (patch.reasoning !== undefined) meta.reasoning = String(patch.reasoning)
   if (patch.threadSettings !== undefined) meta.threadSettings = patch.threadSettings
-  /* 多模型协作的 A/B 选择（undefined = 清除） */
   if (patch.collab !== undefined) {
     if (patch.collab === null) delete meta.collab
     else {

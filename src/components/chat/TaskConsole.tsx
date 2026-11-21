@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { BarChart3, ChevronDown, ChevronRight } from 'lucide-react'
 import type { TaskRecord } from '@/types/safety'
-import { abortChat, pauseChat } from '@/lib/backend'
+import { controlTaskRun } from '@/stores/thread/turnControl'
 import { useConfigStore } from '@/stores/useConfigStore'
 import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -103,14 +103,10 @@ export function TaskConsole({ task, now }: { task: TaskRecord; now: number }) {
             {running ? (
               <>
                 {/* 打断正在跑的那条对话 —— 用的就是输入框旁那两个按钮的同一套接口 */}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void pauseChat(task.sessionId)}
-                >
+                <Button variant="secondary" size="sm" onClick={() => controlTaskRun(task, 'pause')}>
                   暂停
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => void abortChat(task.sessionId)}>
+                <Button variant="ghost" size="sm" onClick={() => controlTaskRun(task, 'stop')}>
                   停止
                 </Button>
               </>
@@ -132,7 +128,7 @@ export function TaskConsole({ task, now }: { task: TaskRecord; now: number }) {
               调整预算
             </Button>
             {task.status === 'paused' ? (
-              <Button variant="ghost" size="sm" onClick={() => resumeTask(task.id)}>
+              <Button variant="ghost" size="sm" onClick={() => resumeTask(task.id, task.sessionId)}>
                 继续
               </Button>
             ) : null}

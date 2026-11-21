@@ -126,6 +126,21 @@ describe('Phase 5 / 执行进展', () => {
     expect(execProgressLabel(exec)).toBe('已执行 2 步（1 次失败）')
   })
 
+  it('未决命令不计入已执行和成功', () => {
+    const pending = {
+      at: 1,
+      tool: 'run_shell',
+      ok: true,
+      ms: 0,
+      summary: '',
+      intent: {},
+      completed: false,
+    }
+    const exec = execSummary(task({ steps: [pending] }))
+    expect(exec).toMatchObject({ steps: 0, ok: 0, failed: 0, pending: 1 })
+    expect(execProgressLabel(exec)).toBe('1 步结果不明')
+  })
+
   it('检查点 / 改动文件也算执行事实（不只 Tool）', () => {
     const exec = execSummary(
       task({
@@ -173,7 +188,12 @@ describe('AG-028 / 接线守卫', () => {
 
   it('任务中心点击任务会切回对应线程', () => {
     const src = readFileSync(join(SRC, 'components/chat/TaskCenter.tsx'), 'utf8')
-    expect(src).toContain('setActiveThread(task.sessionId)')
+    const navigation = readFileSync(
+      join(SRC, 'components/chat/useTaskConversationNavigation.ts'),
+      'utf8',
+    )
+    expect(src).toContain('onOpen={() => openTaskConversation(task)}')
+    expect(navigation).toContain('app.setActiveThread(task.sessionId)')
   })
 
   it('★ 任务只在一处显示（AG-030：状态页那份列表已删掉）', () => {
@@ -217,7 +237,7 @@ describe('AG-028 / 接线守卫', () => {
     expect(row).toContain('继续')
     expect(row).toContain('放弃')
     /* 继续 → resumeTask（复用原任务，不新建）；放弃 → taskUpdate cancelled */
-    expect(center).toContain('useThreadStore.getState().resumeTask(task.id)')
+    expect(center).toContain('useThreadStore.getState().resumeTask(task.id, task.sessionId)')
     expect(center).toContain("taskUpdate(task.id, { status: 'cancelled' })")
   })
 

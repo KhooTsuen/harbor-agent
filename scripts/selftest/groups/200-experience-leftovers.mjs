@@ -227,9 +227,8 @@ export async function run() {
     '仍然是「按名字猜」',
   )
   check(
-    '★★ acceptance.mjs 的「还在跑」走 RUNNING（同一条判据）',
-    /ev\(RUNNING\)/.test(acceptance),
-    '自己再写一份 → 两处口径',
+    '★★ acceptance.mjs 仅调度离线夹具，不再开桌面驱动',
+    acceptance.includes('runFixtures(') && !/taskkill|remote-debugging-port|\/json\/list/.test(acceptance),
   )
   /* ══════════════════════════════════════════════════════════
      ⑤ 这一轮碰过的内核/工具文件都没有超红线

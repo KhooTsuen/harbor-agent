@@ -69,6 +69,7 @@ function toThread(item: SessionRow): Thread {
     status: 'idle',
     mode: (item.mode as ThreadMode) ?? 'pair',
     model: item.model ?? '',
+    ...(item.modelProviderId ? { modelProviderId: item.modelProviderId } : {}),
     /* 以前这里硬编码 'medium'，从不读盘 —— 所以档位重启就丢 */
     reasoning: (item.reasoning as ReasoningLevel) || 'high',
     ...(item.threadSettings ? { settings: item.threadSettings } : {}),

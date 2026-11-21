@@ -76,7 +76,6 @@ export function DownloadsPanel() {
         </button>
       </div>
 
-      {/* 限速 / 并发：改动立刻对正在跑的任务生效（内核读的是同一份配置） */}
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line-subtle px-3 py-1.5 text-2xs text-fg-tertiary">
         <label className="flex items-center gap-1">
           并发
@@ -92,8 +91,8 @@ export function DownloadsPanel() {
             ))}
           </select>
         </label>
-        <label className="flex items-center gap-1">
-          连接
+        <label className="flex items-center gap-1" title="单个任务按顺序下载各段">
+          分段上限
           <select
             value={limits.connections}
             onChange={(e) => void setLimits({ connections: Number(e.target.value) })}

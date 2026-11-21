@@ -17,6 +17,29 @@ import { sendBlockOf } from './sendBlock'
 import { usableFiles } from '@/stores/thread/attachments'
 import { isElectron } from '@/lib/backend'
 
+export function submitCurrentDraft(): void {
+  const app = useAppStore.getState()
+  const draft = useThreadStore.getState()
+  const config = useConfigStore.getState().config
+  const thread = app.threads.find((item) => item.id === app.activeThreadId)
+  const blocked = sendBlockOf({
+    pendingReads: pendingReadsFor(useAttachmentActivity.getState().reads, app.activeThreadId),
+    hasContent: Boolean(
+      draft.input.trim() || draft.inputImages.length || usableFiles(draft.inputFiles).length,
+    ),
+    attachmentFailure: null,
+    providerReason: isElectron
+      ? connectionIssue(
+          config,
+          thread?.model || config?.assistant.model || '',
+          thread?.collab ?? null,
+          thread?.modelProviderId,
+        )
+      : null,
+  })
+  if (!blocked) draft.sendMessage()
+}
+
 /* ══════════════════════════════════════════════════════════════
    Composer 的状态与逻辑（从 Composer.tsx 拆出来的）
 
@@ -29,7 +52,6 @@ import { isElectron } from '@/lib/backend'
 export function useComposerState() {
   const input = useThreadStore((s) => s.input)
   const setInput = useThreadStore((s) => s.setInput)
-  const sendMessage = useThreadStore((s) => s.sendMessage)
   const stopGeneration = useThreadStore((s) => s.stopGeneration)
   const sendImmediately = useThreadStore((s) => s.sendImmediately)
   const pauseGeneration = useThreadStore((s) => s.pauseGeneration)
@@ -86,7 +108,9 @@ export function useComposerState() {
   const reasoning = thread?.reasoning ?? 'high'
   /* 多模型协作：这条对话选没选 A/B（没有 = 单模型） */
   const collab = thread?.collab ?? null
-  const providerReason = isElectron ? connectionIssue(config, model, collab) : null
+  const providerReason = isElectron
+    ? connectionIssue(config, model, collab, thread?.modelProviderId)
+    : null
 
   const trimmed = input.trim()
   const atLimit = input.length >= MAX_INPUT_LENGTH /* 只作提示，不拦发送：见 constants */
@@ -105,7 +129,6 @@ export function useComposerState() {
    */
   const hasContent = trimmed.length > 0 || hasImages || hasFiles
   /* AG-025：sending 时也能发 —— 只是排队（拦不拦由 sendMessage 按 sendingThreads 判断） */
-  const canSend = hasContent && pendingReads === 0 && !providerReason
   /*
    * 只剩读失败的附件时，失败原因从附件本身取 —— 不能指望 store 里那条
    * `attachmentFailure` 一定在（部分成功时不会写它）。
@@ -120,13 +143,11 @@ export function useComposerState() {
   })
   /* 给按钮的 tooltip 用：发送可用时说「发送」，否则说清楚为什么 */
   const sendUnavailableReason = sendBlock?.text ?? null
+  const canSend = sendBlock === null
 
   /* 补全菜单开不开 / 有哪些候选项，都由 useCompletions 管 */
 
-  function submit(): void {
-    if (!canSend) return
-    sendMessage()
-  }
+  const submit = submitCurrentDraft
 
   return {
     input,

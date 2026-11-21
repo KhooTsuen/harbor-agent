@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CollabPicker } from '../composer/CollabPicker'
 
 /* 供应商的模型列表要在用例里换（「只有一个可用模型」那种情形），所以放进 hoisted */
-const h = vi.hoisted(() => ({ models: ['first-model', 'chosen-model'] }))
+const h = vi.hoisted(() => ({ models: ['first-model', 'chosen-model'], sameName: false }))
 const toast = vi.hoisted(() => ({ calls: [] as Array<{ kind: string; title: string }> }))
 
 vi.mock('@/stores/useConfigStore', () => ({
@@ -16,11 +16,25 @@ vi.mock('@/stores/useConfigStore', () => ({
             id: 'mock',
             name: '测试供应商',
             kind: 'openai',
+            baseUrl: 'https://example.invalid/v1',
             enabled: true,
             /* ★ 必须有：buildOptions 把 missingKey 算进 disabled，缺了它所有模型都不可选 */
             hasKey: true,
             models: h.models,
           },
+          ...(h.sameName
+            ? [
+                {
+                  id: 'second',
+                  name: '第二家供应商',
+                  kind: 'openai',
+                  baseUrl: 'https://second.example.invalid/v1',
+                  enabled: true,
+                  hasKey: true,
+                  models: ['chosen-model'],
+                },
+              ]
+            : []),
         ],
       },
     }),
@@ -75,6 +89,7 @@ const OFFSET_BEFORE = {
 
 beforeEach(() => {
   h.models = ['first-model', 'chosen-model']
+  h.sameName = false
   toast.calls = []
 
   Object.defineProperty(document.documentElement, 'clientWidth', {
@@ -128,6 +143,11 @@ function renderPicker(props: Partial<ComponentProps<typeof CollabPicker>> = {}):
   })
 }
 
+it('单模型显示唯一可用的服务商及所选模型', () => {
+  renderPicker()
+  expect(container.querySelector('button')?.textContent).toContain('测试供应商 · chosen-model')
+})
+
 async function openPicker(): Promise<void> {
   const button = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
   expect(button).toBeDefined()
@@ -144,6 +164,27 @@ async function openPicker(): Promise<void> {
     })
   }
 }
+
+it('选择第二家同名模型时提交供应商 ID，绑定后显示第二家', async () => {
+  h.sameName = true
+  const onModel = vi.fn()
+  renderPicker({ onModel })
+  expect(container.querySelector('button')?.textContent).toContain('未锁定服务商')
+  await openPicker()
+  const findButton = (text: string) =>
+    Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === text,
+    )
+  const second = findButton('第二家供应商')
+  expect(second).toBeDefined()
+  act(() => second?.click())
+  const model = findButton('chosen-model')
+  expect(model).toBeDefined()
+  act(() => model?.click())
+  expect(onModel).toHaveBeenCalledWith('chosen-model', 'second')
+  renderPicker({ modelProviderId: 'second' })
+  expect(container.querySelector('button')?.textContent).toContain('第二家供应商 · chosen-model')
+})
 
 /** 底部那条切换按钮（文案 / aria-label 都认） */
 function switchButton(): HTMLButtonElement | undefined {

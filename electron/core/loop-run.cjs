@@ -144,7 +144,7 @@ async function run(options) {
   let endReason = 'completed'
   try {
     const result = await runLoop({ ...options, taskId: task.id, changeSetId, emit: countingEmit })
-
+    if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     if (changeSetId) changeset.commit(changeSetId, { verified: result.verified ?? null })
 
     if (result.exhausted || result.paused || (options.structuredOutput === true && result.truncated)) {
@@ -229,7 +229,7 @@ async function run(options) {
     /* ★ 账本结束原因：用户停 = aborted，真出错 = failed（两者分开记） */
     endReason = aborted ? 'aborted' : 'failed'
     life.mark(aborted ? 'cancelled' : 'failed', traceKey(options))
-    if (aborted) taskCore.update(task.id, { status: 'paused', pausedAt: Date.now() })
+    if (aborted) taskCore.update(task.id, { status: 'paused', pausedAt: Date.now(), pauseReason: 'user' })
     else {
       taskCore.fail(task.id, error instanceof Error ? error.message : String(error))
       log.warn(`任务没跑完：${error instanceof Error ? error.message : error}`)

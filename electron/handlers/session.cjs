@@ -39,6 +39,14 @@ function register({ ipcMain }) {
   })
 
   ipcMain.handle('session:load', (_event, id) => session.load(String(id)))
+  ipcMain.handle('session:branch', (_event, id, point) => {
+    try {
+      return require('../core/session-branch.cjs').branch(String(id), point)
+    } catch (error) {
+      log.warn(`创建会话分支失败：${error?.code ?? error?.name ?? 'unknown'}`)
+      return { ok: false, error: '无法保存分支，原会话未修改' }
+    }
+  })
 
   ipcMain.handle('session:append', (_event, id, message) =>
     session.append(String(id), message ?? {}),

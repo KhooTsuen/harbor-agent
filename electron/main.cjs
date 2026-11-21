@@ -130,9 +130,8 @@ function createWindow() {
   win.on('close', (event) => {
     if (HEADLESS || isQuitting()) return
     if (config.get().general.minimizeToTray === false) return
-    event.preventDefault()
     /* 藏到托盘（第一次会补一条系统通知告诉用户「还在这儿」）—— 见 tray.cjs */
-    hideToTray(win)
+    if (hideToTray(win)) event.preventDefault()
   })
 
   win.on('closed', () => {
@@ -188,9 +187,7 @@ ipcMain.handle('app:selfTest', () => {
 ipcMain.handle('config:get', () => config.forRenderer())
 
 ipcMain.handle('config:patch', (_event, partial) => {
-  /* 界面传来的 apiKey 先搬进凭证库，落进配置的只有 credentialRef */
-  const incoming = require('./core/config-secrets.cjs').absorb(partial)
-  config.patch(incoming)
+  require('./core/config-secrets.cjs').patchWithSecrets(partial)
   log.info('配置已更新')
   return { ok: true, config: config.forRenderer() }
 })
@@ -207,12 +204,7 @@ const gotLock = HEADLESS || app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    }
-  })
+  app.on('second-instance', () => { if (mainWindow) showWindow() })
 
   app.whenReady().then(() => {
     /* 装配会读配置并预热凭据：必须等 safeStorage 就绪，且早于窗口发起 IPC。 */

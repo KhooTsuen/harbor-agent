@@ -105,21 +105,18 @@ function mapUsage(raw) {
    *   「上报了 0」——于是那次调用被当成「消耗 0 token」计入账本，比不记更糟
    *   （它让「未知」冒充了「确认没有」）。只有真出现数字字段才算有数据。
    */
-  const hasAny = ['input_tokens', 'output_tokens', 'cached_input_tokens', 'reasoning_output_tokens'].some(
-    (k) => Number.isFinite(Number(u[k])),
-  )
-  if (!hasAny) return null
-  const input = Number(u.input_tokens) || 0
-  const output = Number(u.output_tokens) || 0
-  const cached = Number(u.cached_input_tokens) || 0
-  const reasoning = Number(u.reasoning_output_tokens) || 0
+  const number = (value) => Number.isFinite(value) && value >= 0 ? value : undefined
+  const input = number(u.input_tokens)
+  const output = number(u.output_tokens)
+  const cached = number(u.cached_input_tokens)
+  const reasoning = number(u.reasoning_output_tokens)
+  if ([input, output, cached, reasoning].every((value) => value === undefined)) return null
   return {
-    prompt_tokens: input,
-    completion_tokens: output,
-    total_tokens: input + output,
-    /* 缓存命中与思考 token 也是既有读法（stats.cjs / budget.cjs）—— 一起给全 */
-    prompt_tokens_details: { cached_tokens: cached },
-    completion_tokens_details: { reasoning_tokens: reasoning },
+    ...(input === undefined ? {} : { prompt_tokens: input }),
+    ...(output === undefined ? {} : { completion_tokens: output }),
+    ...(input === undefined || output === undefined ? {} : { total_tokens: input + output }),
+    ...(cached === undefined ? {} : { prompt_tokens_details: { cached_tokens: cached } }),
+    ...(reasoning === undefined ? {} : { completion_tokens_details: { reasoning_tokens: reasoning } }),
   }
 }
 

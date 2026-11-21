@@ -52,8 +52,9 @@ function showWindow() {
  * 只提示一次：第二次他已经知道了，再弹就是骚扰。
  */
 function hideToTray(win) {
+  if (!tray || tray.isDestroyed()) return false
   win.hide()
-  if (hiddenHintShown) return
+  if (hiddenHintShown) return true
   hiddenHintShown = true
   try {
     notifyHidden?.({
@@ -64,6 +65,7 @@ function hideToTray(win) {
   } catch (error) {
     log.warn(`托盘提示发不出去：${error instanceof Error ? error.message : error}`)
   }
+  return true
 }
 
 function trayIconPath() {
@@ -136,6 +138,7 @@ function setupTray({ onCreateWindow, notify } = {}) {
     log.info('托盘已就绪')
   } catch (error) {
     log.warn(`托盘创建失败：${error instanceof Error ? error.message : error}`)
+    destroyTray()
   }
 }
 

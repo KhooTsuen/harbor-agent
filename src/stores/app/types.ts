@@ -59,7 +59,7 @@ export interface AppState {
   /* AG-001：阶段由主进程状态机推过来，前端只负责记下 */
   setThreadPhase: (id: string, phase: AgentPhase) => void
   setThreadMode: (id: string, mode: ThreadMode) => void
-  setThreadModel: (id: string, model: string) => void
+  setThreadModel: (id: string, model: string, modelProviderId?: string) => void
   setThreadReasoning: (id: string, reasoning: Thread['reasoning']) => void
   /** 多模型协作的 A/B 选择（null/undefined = 切回单模型） */
   setThreadCollab: (id: string, collab: Thread['collab'] | null) => void

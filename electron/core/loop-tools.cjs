@@ -120,7 +120,9 @@ async function executeToolCallsSerial({ toolCalls, ctx, options, messages, toolR
      *   这正是 `tool-failure.cjs` 文件头写的那个绿勾病 —— 并行修了、串行漏了。
      *   两处必须一致：`isToolOk` 只能有一个判据，喂给它的东西也必须同形。
      */
-    let output = await tools.execute(call.name, args, { ...runCtx, wantMeta: true })
+    let writeTarget = ''
+    const executeCtx = { ...runCtx, wantMeta: true, beforeFileWrite: (file) => { writeTarget = file } }
+    let output = await tools.execute(call.name, args, executeCtx)
     /* AG-040：重试次数上限来自任务预算（默认 3），不再写死 */
     const maxRetries = Number.isFinite(options.budget?.maxRetries)
       ? Math.max(0, options.budget.maxRetries)
@@ -141,7 +143,7 @@ async function executeToolCallsSerial({ toolCalls, ctx, options, messages, toolR
         hint: retryInfo.hint,
       })
       await sleep(errors.backoffMs(retry, retryInfo.kind))
-      output = await tools.execute(call.name, args, { ...runCtx, wantMeta: true })
+      output = await tools.execute(call.name, args, executeCtx)
     }
 
     const ok = isToolOk(output)
@@ -195,11 +197,8 @@ async function executeToolCallsSerial({ toolCalls, ctx, options, messages, toolR
         if (call.name === 'run_shell' && typeof args.command === 'string') {
           taskCore.addCommand(options.taskId, args.command, outText)
         }
-        if (
-          typeof args.path === 'string' &&
-          (call.name === 'write_file' || call.name === 'edit_file')
-        ) {
-          taskCore.addChangedFile(options.taskId, args.path)
+        if (ok && writeTarget) {
+          taskCore.addChangedFile(options.taskId, writeTarget)
           touchedFiles = true
         }
       } catch (error) {

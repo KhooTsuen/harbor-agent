@@ -4,7 +4,7 @@ import { uid } from '@/lib/utils'
 import { CONTEXT_BASE_TOKENS } from '@/constants'
 import { infoOf } from '@/lib/modelCapabilityWarn'
 import { appendCompact, compactChat } from '@/lib/backend'
-import { effectiveCompactPoint } from './history'
+import { effectiveCompactPoint, isUsable } from './history'
 import { breakdownOf } from './contextUsage'
 import type { UsageBreakdown } from './contextUsage'
 import { useAppStore } from '../useAppStore'
@@ -35,14 +35,10 @@ export { estimateMessages, estimateTokens, estimateTokensOf, OUTPUT_CAP } from '
 /**
  * 内核那套「可用消息」的口径 —— 两边必须一致，否则压缩点之后算出来的用量对不上。
  * （`electron/core/session-read.cjs` 的 `toApiMessages`：只留 user / assistant，
- *   有文字**或者**只有图片（光发一张图）也算一条。）
+ *   有文字、图片或工具记录的消息都算一条。）
  */
 export function usableOf(messages: readonly Message[]): Message[] {
-  return messages.filter(
-    (m) =>
-      (m.role === 'user' || m.role === 'assistant') &&
-      (m.content.trim() !== '' || (m.images?.length ?? 0) > 0),
-  )
+  return messages.filter(isUsable)
 }
 
 /** 最后一个压缩点覆盖到第几条（0 = 没压过）。判据与发送路径**同一处**：history.ts */
@@ -186,6 +182,8 @@ export async function runCompact(threadId: string, silent = false): Promise<Comp
   const ui = useUIStore.getState()
   const thread = app.threads.find((t) => t.id === threadId)
   if (!thread) return { ok: false, error: '找不到这条对话' }
+  if (thread.settings?.allowNetwork === false)
+    return { ok: false, error: '此对话已关闭联网，未发送压缩请求' }
 
   /* 太短就没必要压，压了反而丢信息 */
   /* 用和内核算用量同一套筛选（见 usableOf）—— 不然 upTo 会和内核切的地方错位 */
@@ -199,7 +197,11 @@ export async function runCompact(threadId: string, silent = false): Promise<Comp
   const payload = toCompact.map((m) => ({ role: m.role, content: m.content }))
 
   try {
-    const result = await compactChat({ model: thread.model, messages: payload })
+    const result = await compactChat({
+      model: thread.model,
+      modelProviderId: thread.modelProviderId,
+      messages: payload,
+    })
     if (!result.ok || !result.summary) {
       throw new Error(result.error ?? '生成摘要失败')
     }

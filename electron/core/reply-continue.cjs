@@ -103,15 +103,15 @@ function stripOverlap(head, tail) {
  *
  * ★ 调用方必须保证 `tools` 为空（见文件头）。这里只负责「问 + 拼 + 报」。
  *
- * @param {{ first: string, ask: (messages: Array<object>) => Promise<{ content: string, finishReason?: string }>,
+ * @param {{ first: string, ask: (messages: Array<object>) => Promise<{ content: string, finishReason?: string|null, sawDone?: boolean }>,
  *           onDelta?: (text: string) => void, maxContinue?: number, messages: Array<object> }} input
- * @returns {Promise<{ text: string, continued: number, lastReason: string }>}
+ * @returns {Promise<{ text: string, continued: number, complete: boolean }>}
  */
 async function continueWriting(input) {
   const limit = Math.max(0, Number(input.maxContinue ?? MAX_CONTINUE) || 0)
   let text = String(input.first ?? '')
   let continued = 0
-  let lastReason = ''
+  let complete = false
 
   for (let i = 0; i < limit; i += 1) {
     const messages = [
@@ -123,7 +123,8 @@ async function continueWriting(input) {
     let got
     try {
       got = await input.ask(messages)
-    } catch {
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error
       /* 续写自己失败不该把已经拿到的正文一起弄丢 —— 停在这里，如实标「没写完」 */
       break
     }
@@ -133,33 +134,28 @@ async function continueWriting(input) {
 
     text += piece
     continued += 1
-    lastReason = String(got?.finishReason ?? '')
+    complete = got?.sawDone !== false && (got?.finishReason === 'stop' || (got?.sawDone === true && !got?.finishReason))
     input.onDelta?.(piece)
 
     /* 这次写完了就别再续 */
-    if (lastReason && lastReason !== 'length') break
+    if (complete) break
   }
 
-  return { text, continued, lastReason }
+  return { text, continued, complete }
 }
 
 /**
  * 收尾前的一次总处理：判截断 → 需要就续 → 返回该拼什么。
  *
- * ★ `added` 与 `text` 是两个东西，别混：
- *   · `added` = **续写新增的那一段**。调用方把它当 `transcript.soFar(tail)` 的 tail 传进去
- *     （`mergeRound()` 已经把第一轮并进了总账，再传全文会得到「第一轮 + 第一轮+续写」）。
- *   · `text` = 完整正文（第一轮 + 续写），只用于「这条到底写完了没」的判断与日志。
- *
- * ★ 续写那段**整段到齐后发一次** `content`，不逐字：逐字发就没法在发之前去掉
- *   与上一段重复的接缝（见 `stripOverlap`）。几百字的补写，正确性优先于打字机效果。
+ * `text` 是替换当前回合的完整正文，`added` 只含续写新增片段。
+ * 每段续写去掉重复接缝再发出；下一次续写中止也不会抹掉已收到的片段。
  *
  * @param {{ result: object, baseArgs: object, messages: Array<object>, emit?: Function,
- *           callModel: Function, mergeRound?: Function, addUsage?: Function }} input
+ *           callModel: Function, addUsage?: Function }} input
  * @returns {Promise<{ added: string, text: string, cut: boolean, reason: string, continued: number }>}
  */
 async function completeReply(input) {
-  const { result, baseArgs, messages, emit, callModel, mergeRound, addUsage } = input
+  const { result, baseArgs, messages, emit, callModel, addUsage } = input
   const first = String(result?.content ?? '')
   const verdict = classify(result)
 
@@ -169,15 +165,14 @@ async function completeReply(input) {
   }
 
   emit?.({ type: 'truncated', reason: verdict.reason, willContinue: true })
-  /* 第一轮先并进总账：续写那段才成为「最后一轮终稿」 */
-  mergeRound?.()
 
   const got = await continueWriting({
     first,
     messages,
     maxContinue: MAX_CONTINUE,
-    /* 逐字回调用不上（见文件头），这里只接整段结果 */
+    onDelta: (text) => emit?.({ type: 'content', text, stage: 'answer' }),
     ask: async (msgs) => {
+      if (baseArgs?.signal?.aborted) throw new DOMException('aborted', 'AbortError')
       const one = await callModel({
         ...baseArgs,
         messages: msgs,
@@ -185,17 +180,17 @@ async function completeReply(input) {
         tools: [],
         onContent: undefined,
         onReasoning: undefined,
+        usageCountedByCaller: false,
         onUsage: (u) => addUsage?.(u),
       })
-      return { content: one?.content ?? '', finishReason: one?.finishReason ?? '' }
+      if (baseArgs?.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+      return { content: one?.content ?? '', finishReason: one?.finishReason, sawDone: one?.sawDone }
     },
   })
 
   const added = got.text.slice(first.length)
-  if (added.trim()) emit?.({ type: 'content', text: added, stage: 'answer' })
 
-  /* 续完还是 length / 还是没 finish → 这条到底还是没写完，如实说 */
-  const stillCut = Boolean(got.lastReason) ? got.lastReason === 'length' : got.continued > 0
+  const stillCut = !got.complete
   emit?.({
     type: 'truncated',
     reason: stillCut ? verdict.reason : '',

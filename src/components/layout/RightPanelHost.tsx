@@ -56,6 +56,7 @@ export function RightPanelHost({ visible, width, min, max, onToggle, onResize }:
     s.settings.sidebarCollapsed ? LAYOUT.sidebar.collapsed : s.settings.sidebarWidth,
   )
   const minShown = Math.round(min * scale)
+  const overlay = windowWidth > 0 && windowWidth < sidebarWidth + LAYOUT.centerReserve + minShown
   /*
    * 上限取两者较小：
    *   · 动态值 —— 窗口实际余量（见 `lib/layoutWidth.ts`）
@@ -82,7 +83,7 @@ export function RightPanelHost({ visible, width, min, max, onToggle, onResize }:
 
   return (
     <>
-      {visible ? (
+      {visible && !overlay ? (
         <ResizeHandle
           side="left"
           label="调整右侧面板宽度"
@@ -93,7 +94,14 @@ export function RightPanelHost({ visible, width, min, max, onToggle, onResize }:
         />
       ) : null}
 
-      <div className={cn('shrink-0', !visible && 'hidden')} style={{ width: shownWidth }}>
+      <div
+        className={cn(
+          'shrink-0',
+          overlay && 'absolute inset-y-0 right-0 z-dropdown bg-bg-base shadow-modal',
+          !visible && 'hidden',
+        )}
+        style={{ width: overlay ? Math.min(shownWidth, windowWidth) : shownWidth }}
+      >
         <ErrorBoundary>
           <RightPanel />
         </ErrorBoundary>

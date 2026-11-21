@@ -22,6 +22,7 @@ export interface SessionSummary {
   title: string
   mode: string
   model: string
+  modelProviderId?: string
   workdir?: string
   temporary?: boolean
   threadSettings?: {
@@ -160,6 +161,7 @@ export interface SessionDetail {
     title: string
     mode: string
     model: string
+    modelProviderId?: string
     createdAt: number
     temporary?: boolean
     parentThreadId?: string

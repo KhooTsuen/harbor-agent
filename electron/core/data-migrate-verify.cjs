@@ -24,7 +24,7 @@
 const path = require('node:path')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
-const { snapshot, shouldSkip } = require('./data-migrate-copy.cjs')
+const { diffSnapshots, snapshot, shouldSkip } = require('./data-migrate-copy.cjs')
 
 /** 每核对多少个文件让出一次事件循环 */
 const YIELD_EVERY = 64
@@ -42,7 +42,8 @@ const HASH_CHUNK = 1024 * 1024
  *   那几样是用户数据、回滚凭据和证据 —— 用户迁移完发现配置回到旧版本、
  *   或者会话少了几条，是**不能接受**的。它们必须逐字节一致。
  */
-const LOOSE_DIRS = ['logs/', 'events/', 'audit/', 'errors/', 'crash/', 'cache/', 'chat/', 'page-context/']
+/* chat/ 是默认工作目录，可能包含用户文件，不能容忍漂移。 */
+const LOOSE_DIRS = ['logs/', 'events/', 'audit/', 'errors/', 'crash/', 'cache/', 'page-context/']
 
 /** 这个文件允许在迁移期间漂移吗（诊断产物才允许） */
 function isLoose(rel) {
@@ -71,29 +72,17 @@ function hashFile(file) {
  *
  * ── 判据（2026-11-07 二次修正，这条最容易写错）─────────────────
  *
- * 参照物是**复制开始前拍的快照**（`source`），不是"校验那一刻的源"。
- * 为什么：Harbor 自己一直在写日志，源在复制期间必然还会增长 —— 若拿"现在的源"
- * 当基准，日志一追加就永远对不上，迁移永远失败（实测：真机模拟日志追加，
- * 校验报"大小不符 1 个"，两轮重拷之后仍然红）。
+ * 以复制前的源快照为基准。在计算哈希前后检查源目录；用户数据新增、删除或修改时拒绝切换。
+ * 诊断产物允许继续增长；原快照中的文件仍不能缺失或截短。
  *
- * 逐项判：
- *   · 目标缺文件                    → **红**（没拷到）
- *   · 目标比快照**小**               → **红**（拷了一半 / 被截断）
- *   · 目标比快照**大**               → 接受，记为 `grew`（复制时源已经长了一点）
- *   · 目标与快照**一样大**，且源现在也没变 → **逐字节比 SHA-256**（严格）
- *   · 目标与快照一样大，但源现在变了  → 接受并记为 `changed`（目标里是完整的
- *     复制前版本；真正"被同尺寸改写"的情况会落到上一条的严格比对里判红）
- *
- * 一句话：**目标里必须有一份"复制开始那一刻"的完整数据**；期间源怎么长都行，
- * 但每一次偏离都要**记在返回值里**，不静默。
- *
- * @param {{ from: string, to: string, source?: Array<{rel: string, size: number}>,
+ * @param {{ from: string, to: string, source?: Array<{rel: string, size: number, mtimeMs: number}>,
  *           onProgress?: (done: number, total: number) => void }} input
  *   `source` 传入复制**前**拍的源快照。不传就现拍（那样并发写入会被判红，
  *   只适合"确定没人在写"的场景）。
  * @returns {Promise<{ ok: boolean, error?: string, missing?: string[], sized?: string[],
  *                     bad?: Array<{ rel: string, from: string, to: string }>,
  *                     grew?: string[], changed?: string[], drift?: string[],
+ *                     sourceChanges?: Array<{ rel: string, reason: string }>,
  *                     files: number, checked: number, extra: number, ms: number }>}
  */
 async function verifyAll(input) {
@@ -102,11 +91,26 @@ async function verifyAll(input) {
   const target = path.resolve(String(input?.to ?? ''))
   const onProgress = typeof input?.onProgress === 'function' ? input.onProgress : null
   const source = Array.isArray(input?.source) ? input.source : null
-  const srcList = Array.isArray(source) && source.length > 0 ? source : await snapshot(base)
+  const srcList = source ?? await snapshot(base)
+  const unstable = (current, checked = 0) => {
+    const changes = diffSnapshots(srcList, current).filter(({ rel }) => !isLoose(rel))
+    if (changes.length === 0) return null
+    return {
+      ok: false,
+      error: `迁移期间有 ${changes.length} 个用户文件新增、删除或改动，请停止写入后重试`,
+      sourceChanges: changes.slice(0, 20),
+      files: srcList.length,
+      checked,
+      extra: 0,
+      ms: Date.now() - started,
+    }
+  }
   const dstList = await snapshot(target)
   const dstMap = new Map(dstList.map((item) => [item.rel, item]))
-  /* 源**现在**长什么样 —— 只用来判断"复制期间动过没有"，不是判据基准 */
-  const nowMap = new Map((await snapshot(base)).map((item) => [item.rel, item]))
+  const now = await snapshot(base)
+  const sourceFailure = unstable(now)
+  if (sourceFailure) return sourceFailure
+  const nowMap = new Map(now.map((item) => [item.rel, item]))
 
   const missing = []
   const sized = []
@@ -199,6 +203,9 @@ async function verifyAll(input) {
       ms: Date.now() - started,
     }
   }
+
+  const finalSourceFailure = unstable(await snapshot(base), done)
+  if (finalSourceFailure) return finalSourceFailure
 
   return {
     ok: true,

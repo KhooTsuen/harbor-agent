@@ -177,6 +177,7 @@ const EXPECTED_CHANNELS = [
   'security:setSessionCrypto',
   'session:append',
   'session:appendCompact',
+  'session:branch',
   'session:create',
   'session:import',
   'session:list',

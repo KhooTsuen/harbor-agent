@@ -76,7 +76,7 @@ export async function run() {
     '★ 稳定名单从 ORDER 派生（workRules / safety 稳定；易变三层不稳定）',
     promptStackCore.STABLE_IDS.has('workRules') &&
       promptStackCore.STABLE_IDS.has('safety') &&
-      promptStackCore.STABLE_IDS.has('projectInstructions') &&
+      !promptStackCore.STABLE_IDS.has('projectInstructions') &&
       !promptStackCore.STABLE_IDS.has('relevantMemory') &&
       !promptStackCore.STABLE_IDS.has('taskState') &&
       !promptStackCore.STABLE_IDS.has('conversationState') &&
@@ -96,7 +96,7 @@ export async function run() {
   )
   check(
     '★ 首条 message 是稳定区（head，不是旧的 systemPrompt 单条）',
-    /const messages = \[\.\.\.head, \.\.\.assembled\.messages/.test(loopPromptSrc),
+    /const messages = \[\.\.\.head, \.\.\.reference, \.\.\.assembled\.messages/.test(loopPromptSrc),
   )
   /* 旧的单条拼法必须彻底退场 —— 留着它会和新的并行（两处真相源） */
   check(

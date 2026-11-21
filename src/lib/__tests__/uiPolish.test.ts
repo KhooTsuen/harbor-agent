@@ -186,7 +186,7 @@ describe('任务事后看得见（AG-005 / AG-009 遗留）', () => {
     expect(row).toContain('继续')
     expect(row).toContain('放弃')
     /* 动作真的接上了：继续 → resumeTask，放弃 → taskUpdate */
-    expect(read('components/chat/TaskCenter.tsx')).toContain('resumeTask(task.id)')
+    expect(read('components/chat/TaskCenter.tsx')).toContain('resumeTask(task.id, task.sessionId)')
     expect(read('components/chat/TaskCenter.tsx')).toContain('taskUpdate(task.id')
   })
 })

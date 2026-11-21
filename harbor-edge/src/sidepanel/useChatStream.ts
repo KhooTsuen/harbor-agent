@@ -39,6 +39,30 @@ interface PushPayload {
   [k: string]: unknown
 }
 
+interface PushMessage {
+  type?: string
+  push?: { kind?: string; payload?: PushPayload }
+}
+
+interface ResumeSnapshot {
+  ok?: boolean
+  requestId?: string
+  seq?: number
+  text?: string
+  reasoning?: string
+  done?: boolean
+}
+
+declare const chrome: {
+  runtime: {
+    onMessage: {
+      addListener(listener: (message: PushMessage) => void): void
+      removeListener(listener: (message: PushMessage) => void): void
+    }
+    sendMessage(message: { type: 'chat-resume'; sessionId: string }): Promise<ResumeSnapshot | undefined>
+  }
+}
+
 interface SessionView {
   turn: TurnView | null
   task: TaskState
@@ -71,7 +95,7 @@ export function useChatStream(sessionId: string) {
 
   /* 订阅流式推送（只认 chat:event；session:selected 归 App 处理） */
   useEffect(() => {
-    const onMsg = (msg: { type?: string; push?: { kind?: string; payload?: PushPayload } }) => {
+    const onMsg = (msg: PushMessage) => {
       if (!msg || msg.type !== 'harbor-push') return
       if (msg.push?.kind !== 'chat:event') return
       const payload = msg.push?.payload
@@ -175,11 +199,7 @@ export function useChatStream(sessionId: string) {
       const p = chrome.runtime.sendMessage({ type: 'chat-resume', sessionId })
       if (!p || typeof p.then !== 'function') return
       p.then(
-        (
-          res:
-            | { ok?: boolean; requestId?: string; seq?: number; text?: string; done?: boolean }
-            | undefined,
-        ) => {
+        (res) => {
           if (!res || res.ok !== true) return
           setViews((all) => {
             const current = all[sessionId] ?? { turn: null, task: emptyTask(), requestId: '' }
@@ -195,6 +215,7 @@ export function useChatStream(sessionId: string) {
                 turn: {
                   ask: current.turn?.ask ?? '',
                   text: String(res.text ?? ''),
+                  reasoning: typeof res.reasoning === 'string' ? res.reasoning : undefined,
                   seq,
                   done: res.done === true,
                 },

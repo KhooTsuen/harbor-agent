@@ -1,6 +1,6 @@
 /**
  * 自检 / Codex CLI 接入稳定性：
- *       ⑨ 辅助任务不复用主任务后端（压缩 / 复核不能再拿空 baseUrl 去发请求）
+ *       ⑨ 自动压缩未指定场景时不跨服务商
  *       ⑩ 可选代理（默认空 = 逐字节沿用 `process.env`；不硬编码任何地址）
  *       ⑪ 可配置 CODEX_HOME（默认空 = 原样不动；**Harbor 绝不碰那个目录**）
  * 本组不联网、不起真 codex；所有检查均在 run 内、隔离环境初始化后执行。
@@ -33,13 +33,7 @@ export async function run() {
   const K = require(join(ROOT, 'electron/core/provider-kinds.cjs'))
   const NP = require(join(ROOT, 'electron/core/config-normalize-parts.cjs'))
 
-  /* ── ⑨ 辅助任务模型分离（压缩 / 复核不复用主任务那个 provider）── */
-  /*
-   * 真机病：主任务能选 codex-cli（baseUrl 空串），而压缩 / 复核调的是 llm.chatStream ——
-   * 沿用主任务 provider 就必然拿空 baseUrl 发请求 → 必失败。这组的判据是
-   * 「辅助活自己挑一个能走 HTTP 的后端」，而不是跟着主任务一起坏。
-   */
-  group('Codex 稳定性 · 辅助任务不复用主任务后端（压缩 / 复核）')
+  group('Codex 稳定性 · 自动压缩不默认跨服务商')
   const CLI_P = { id: 'codex-cli', kind: 'codex-cli', baseUrl: '', enabled: true, models: ['codex-cli'] }
   const HTTP_P = { id: 'deepseek', kind: 'openai', baseUrl: 'https://api.deepseek.com/v1', enabled: true, models: ['deepseek-chat'] }
   const keyOf = (p) => p.id === 'deepseek'
@@ -47,28 +41,28 @@ export async function run() {
   check('★ canHttp：有 baseUrl + 有 Key 的 openai 才算', K.canHttp(HTTP_P, keyOf) === true)
   check('★ canHttp：没注入 hasKey 判据时**保守拒绝**（不拿空 Key 去发请求）', K.canHttp(HTTP_P, undefined) === false)
   const auxCfg = { providers: [HTTP_P, CLI_P], assistant: { model: 'codex-cli' }, scenes: {} }
-  const picked = AUX.resolveAux(auxCfg, { scene: 'compact', hasKey: keyOf })
-  check('★★ 主任务选 codex-cli 时，辅助任务挑到 HTTP 后端（不是 codex-cli）', picked?.provider.id === 'deepseek', JSON.stringify(picked?.provider?.id))
-  check('★ 辅助模型名不复用主任务那个（退到对方能提供的）', picked?.model === 'deepseek-chat', picked?.model)
+  const opts = { scene: 'compact', provider: CLI_P, model: 'codex-cli', hasKey: keyOf }
+  check('CLI 未指定压缩场景 → 跳过，不采用列表中的 DeepSeek', AUX.resolveAux(auxCfg, opts) === null)
+  check('CLI 指定的压缩供应商不存在 → 跳过', AUX.resolveAux({ ...auxCfg, scenes: { compact: { providerId: 'gone', model: 'any' } } }, opts) === null)
   check(
     '★★ 一个 HTTP 后端都没有 → null（**不回退**到那个必失败的 CLI 后端）',
-    AUX.resolveAux({ providers: [CLI_P], assistant: { model: 'codex-cli' }, scenes: {} }, { scene: 'compact', hasKey: keyOf }) === null,
+    AUX.resolveAux({ providers: [CLI_P], assistant: { model: 'codex-cli' }, scenes: {} }, opts) === null,
   )
   check(
     '★ 场景显式配置优先（`scenes` 就是「辅助模型」的现成入口，不新造字段）',
     AUX.resolveAux(
       { ...auxCfg, scenes: { compact: { providerId: 'deepseek', model: 'deepseek-reasoner' } } },
-      { scene: 'compact', hasKey: keyOf },
+      opts,
     )?.model === 'deepseek-reasoner',
   )
   check(
     '★ 主任务是 DeepSeek 时辅助任务照旧选它（回归未破）',
-    AUX.resolveAux({ ...auxCfg, assistant: { model: 'deepseek-chat' } }, { scene: 'compact', hasKey: keyOf })?.model === 'deepseek-chat',
+    AUX.resolveAux(auxCfg, { ...opts, provider: HTTP_P, model: 'deepseek-chat' })?.model === 'deepseek-chat',
   )
   check(
-    '★★ 接线：compactMessages 用 resolveAux，且不再吃主任务那个 provider',
-    /auxModel\.resolveAux\(config, \{ scene: 'compact' \}\)/.test(R('electron/core/loop-model.cjs')) &&
-      !/compactMessages\(\{ \.\.\.options, provider: target \}\)/.test(R('electron/core/loop-model.cjs')),
+    '★★ 接线：压缩收到实际请求的供应商与模型',
+    /auxModel\.resolveAux\(config, \{ scene: 'compact', provider, model \}\)/.test(R('electron/core/loop-model.cjs')) &&
+      /compactMessages\(\{ \.\.\.options, provider: target, model \}\)/.test(R('electron/core/loop-model.cjs')),
   )
   check('★ 辅助判据只有一处（aux-model 不自己判 kind —— 硬约束 #9）', !/isCodexCli|kind === 'codex-cli'/.test(R('electron/core/aux-model.cjs')))
 

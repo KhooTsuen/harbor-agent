@@ -57,7 +57,8 @@ rem ── 3. 同步到装机版 ───────────────�
 rem 注意：刚跑过一次 build-portable 之后，Electron 运行时（dll/pak）的**时间戳**会变新，
 rem       robocopy 会按时间戳重拷一遍（实测 236MB）—— 内容其实没变，只是怂一点，别慌。
 echo [3/5] 同步程序文件到 %DST%（排除两侧 data\）…
-robocopy "%REPO_APP%" "%DST%" /MIR /XD "%REPO_APP%\data" "%DST%\data" /NFL /NDL /NP /NJH /NJS
+rem data-location.json 是装机版的本地指针，更新时既不复制也不删除。
+robocopy "%REPO_APP%" "%DST%" /MIR /XD "%REPO_APP%\data" "%DST%\data" /XF "data-location.json" /NFL /NDL /NP /NJH /NJS
 set "RC=%ERRORLEVEL%"
 if %RC% GEQ 8 (
   echo.
@@ -78,6 +79,8 @@ if "%FP1%"=="%FP2%" (
   echo      [OK] 指纹完全一致 —— data\ 一个字节都没动。
 ) else (
   echo      [!!] 指纹不一致！先别打开应用，把这两行发给我。
+  pause
+  exit /b 1
 )
 echo.
 

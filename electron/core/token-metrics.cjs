@@ -59,7 +59,7 @@ function hitRate(hit, miss) {
  *           sessionId?: string, trace?: string, taskId?: string, retryIndex?: number,
  *           outcome?: 'ok'|'failed'|'aborted', usage?: object|null,
  *           reason?: string, ttftMs?: number|null, latencyMs?: number|null, label?: string,
- *           purpose?: string }} input
+ *           purpose?: string, usageCountedByCaller?: boolean }} input
  *   `purpose` = 调用类别（chat / compact / scene / vision / prewarm / collab…），统计按它分类；
  *   不给就留空 → 归「未标注」，**不猜成 chat**。`usage` 传 null = 没拿到真实用量，照记这一行。
  */
@@ -67,11 +67,22 @@ function logAttempt(input = {}) {
   const usage = input.usage && typeof input.usage === 'object' ? input.usage : null
   const cache = cacheFields(usage)
   /* 有对象但一个 token 字段都没有 → 同样算「没拿到」，不当成 0 */
-  const anyToken = usage
-    ? ['prompt_tokens', 'completion_tokens', 'total_tokens'].some((k) => Number.isFinite(Number(usage[k])))
-    : false
-  const known = Boolean(usage) && anyToken
-  const num = (value) => (known && Number.isFinite(Number(value)) ? Number(value) : null)
+  const num = (value) => Number.isFinite(value) && value >= 0 ? value : null
+  const prompt = num(usage?.prompt_tokens)
+  const completion = num(usage?.completion_tokens)
+  const total = num(usage?.total_tokens)
+  const known = prompt !== null || completion !== null || total !== null
+  if (known && !input.usageCountedByCaller) {
+    /* 持久预算汇总独立于明细轮转；主循环早已在 onUsage 写入同一个汇总。 */
+    try {
+      const result = require('./stats.cjs').record({
+        ...usage, prompt_tokens: prompt, completion_tokens: completion, total_tokens: total,
+      }, input.model)
+      if ((total || prompt || completion) && !result.ok) throw new Error('无法写入用量统计')
+    } catch {
+      require('./log.cjs').warn('记用量失败：无法更新预算统计')
+    }
+  }
 
   return recordRequest({
     kind: 'llm',
@@ -93,9 +104,9 @@ function logAttempt(input = {}) {
     trace: String(input.trace ?? ''),
     taskId: String(input.taskId ?? '').slice(0, 40),
     retryIndex: Number(input.retryIndex) || 0,
-    prompt: num(usage?.prompt_tokens),
-    completion: num(usage?.completion_tokens),
-    total: num(usage?.total_tokens),
+    prompt,
+    completion,
+    total,
     /* 思考 token 没给就 null，不填 0 —— 与上面同一条纪律 */
     reasoning: known ? (budget.reasoningOf(usage) ?? null) : null,
     cacheHit: cache.hit,
@@ -125,24 +136,7 @@ function recordRequest(row) {
   }
 }
 
-/**
- * 兜底记账：**每一次真发出去的 HTTP 请求**都会落到这里（`llm.chatStream` 的出口）。
- *
- * ── 为什么要有兜底（2026-11-08）──────────────────────────────
- *
- * 主对话的记账点搬到了 `loop-model.cjs` 的重试循环（那里才知道「第几次、发给谁」）。
- * 但**压缩 / 场景（标题·翻译·建议）/ 协作**这三条路根本不经过那个循环 ——
- * 它们直接调 `llm.chatStream`。搬完以后它们一条账都不落：账本上「今天用了多少」
- * 会比真实少，而少的那部分正是后台悄悄烧掉的。
- *
- * 所以出口这里再兜一层：调用方自己记过了（传 `accounted: true`）就跳过，
- * 没记过就补一笔 —— 判据仍然只有一处（本文件的 `buildRow`），不另立口径。
- * 新增供应商 / 新增调用方都不用再想着「记得记账」。
- *
- * @param {object} options `llm.chatStream` 的入参（取 provider / model / traceId / taskId）
- * @param {object|null} result 成功时的返回（取 usage / ttftMs / latencyMs）
- * @param {Error|null} error 失败时的异常（判中止还是失败）
- */
+/** 模型适配器兜底记账；主循环负责重试和降级的记账，传 accounted 跳过这里。 */
 function autoLog(options = {}, result = null, error = null) {
   if (options.accounted) return { ok: false, skipped: 'caller-accounted' }
   const aborted = Boolean(error) && (error?.name === 'AbortError' || /abort/i.test(String(error?.message ?? '')))
@@ -159,27 +153,25 @@ function autoLog(options = {}, result = null, error = null) {
     trace: options.traceId ?? '',
     taskId: options.taskId ?? '',
     retryIndex: options.retryIndex ?? 0,
-    usage: result?.usage ?? null,
+    usage: result?.usage ?? error?.usage ?? null,
     reason: error ? String(error?.message ?? error) : '',
     ttftMs: result?.ttftMs ?? null,
     latencyMs: result?.latencyMs ?? null,
   })
 }
 
-/**
- * 一次**成功的**模型调用 → 一行账（老调用方的入口，判据与 logAttempt 同一处）。
- *
- * `trace` 与 `taskId` 是**两个东西，都记、谁也不替代谁**（P2，2026-11-05）：
- *   · `trace`  = 这一轮**运行实例**的 key（生产里是 `req_*`，`chat.cjs` 的 phaseKey）
- *   · `taskId` = **任务台账** id（`task_*`，`loop-run` 建/复用的那条）
- * 调用方没给 taskId 就记空串，**不猜**：起标题 / 起建议 / 预热 / 压缩这些辅助调用
- * 本来就不属于任何任务。
- *
- * @param {{ label?: string, model?: string, providerId?: string, trace?: string,
- *           sessionId?: string, taskId?: string, retryIndex?: number, usage?: object|null,
- *           entry?: 'api'|'cli', outcome?: 'ok'|'failed'|'aborted',
- *           ttftMs?: number|null, latencyMs?: number|null }} input
- */
+/** 保留异常之前收到的上报数据，不把失败当成零用量，也不改变错误类型。 */
+function withReportedUsage(error, usage) {
+  if (!usage || error?.usage || !error || typeof error !== 'object') return error
+  try {
+    error.usage = usage
+  } catch {
+    /* 极少数错误对象为只读，仍原样抛出。 */
+  }
+  return error
+}
+
+/** 兼容旧调用方；trace 是运行实例，taskId 是台账归属，缺失不猜。 */
 function logLlm(input = {}) {
   /* 兼容老调用方（prewarm 等辅助调用）：一律走 logAttempt，判据只有一处 */
   return logAttempt({ ...input, entry: input.entry ?? 'api', outcome: input.outcome ?? 'ok' })
@@ -295,4 +287,4 @@ function summarize(options = {}) {
   return out
 }
 
-module.exports = { file, cacheFields, hitRate, recordRequest, logAttempt, autoLog, logLlm, summarize }
+module.exports = { file, cacheFields, hitRate, recordRequest, logAttempt, autoLog, logLlm, summarize, withReportedUsage }

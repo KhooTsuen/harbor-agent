@@ -37,9 +37,14 @@ export function makeSendImmediately(set: Set, get: Get): () => Promise<boolean> 
           .showToast('error', '仍在停止', '旧任务还未结束；消息保留在输入框，可稍后重试')
         return false
       }
-      if (!useAppStore.getState().threads.some((item) => item.id === thread.id)) return false
+      const current = useAppStore.getState().threads.find((item) => item.id === thread.id)
+      if (!current) return false
+      if (get().sendingThreads.includes(thread.id)) {
+        useUIStore.getState().showToast('info', '没有发送', '另一条消息已开始运行；草稿仍保留')
+        return false
+      }
       const attachments: MessageAttachments = { images: [...images], files: [...files] }
-      const before = new Set(thread.messages.map((message) => message.id))
+      const before = new Set(current.messages.map((message) => message.id))
       get().sendMessage(text, undefined, thread.id, attachments)
       const sent = useAppStore
         .getState()

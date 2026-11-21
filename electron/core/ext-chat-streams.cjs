@@ -102,7 +102,8 @@ function createStreamStore(deps) {
       return
     }
     const sessionId = String(deps.sessionIdOfRequest(requestId) ?? '')
-    const type = String(event?.type ?? '')
+    const type = event?.type === 'stream_reset' ? 'retry' : String(event?.type ?? '')
+    if (event?.type === 'retry' && event.keepStream === true) return
     if (!seen.has(requestId)) {
       seen.add(requestId)
       log?.info?.(`扩展通道：旁听这一轮（${requestId} → 会话 ${sessionId || '(空)'}，首个事件 ${type}）`)

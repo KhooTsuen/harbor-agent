@@ -22,12 +22,33 @@ function npmCli() {
 }
 
 /** 跑 package.json 里的某个脚本；返回是否成功 */
-export function runScript(name, { stdio = 'inherit' } = {}) {
+export function runScript(name, options) {
+  return runScriptResult(name, options).status === 0
+}
+
+export function runScriptResult(name, { stdio = 'inherit', args = [], env = process.env, timeout } = {}) {
   const cli = npmCli()
-  const result = cli
-    ? spawnSync(process.execPath, [cli, 'run', name], { cwd: ROOT, stdio })
-    : spawnSync('npm', ['run', name], { cwd: ROOT, stdio, shell: true })
-  return result.status === 0
+  const command = ['run', name, ...(args.length ? ['--', ...args] : [])]
+  const options = { cwd: ROOT, stdio, env, timeout, encoding: 'utf8' }
+  return cli
+    ? spawnSync(process.execPath, [cli, ...command], options)
+    : spawnSync('npm', command, { ...options, shell: true })
+}
+
+export function appSelfTestPassed({ status, stdout }, expectedDataDir) {
+  if (status !== 0) return false
+  const reports = String(stdout ?? '').split(/\r?\n/).filter((line) => line.startsWith('HARBOR_SELF_TEST_JSON '))
+  if (reports.length !== 1) return false
+  try {
+    const r = JSON.parse(reports[0].slice('HARBOR_SELF_TEST_JSON '.length))
+    return r.dataDir === expectedDataDir && r.channelsOk === true && Number.isInteger(r.channelsExpected) &&
+      r.channelsExpected > 0 && Array.isArray(r.channelsMissing) && r.channelsMissing.length === 0 &&
+      r.renderer?.hasBridge === true && r.renderer.rootChildren > 0 &&
+      r.sessionWriteWorks === true && r.fsReadable === true && r.shellWorks === true && r.ptyWorks === true &&
+      Array.isArray(r.audits) && r.audits.length > 0 && r.audits.every((item) => item.ok === true)
+  } catch {
+    return false
+  }
 }
 
 /** 跑一条 node 命令（用当前解释器，避开 PATH 差异） */

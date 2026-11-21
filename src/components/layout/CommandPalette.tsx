@@ -176,7 +176,7 @@ export function CommandPalette() {
       <div className="flex items-center gap-2 rounded border border-line-subtle bg-bg-input px-2.5 py-2 focus-within:border-line-focus">
         <Search size={15} className="shrink-0 text-fg-tertiary" />
         <input
-          autoFocus
+          data-initial-focus=""
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {

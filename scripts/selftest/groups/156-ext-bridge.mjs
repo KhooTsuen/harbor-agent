@@ -75,9 +75,9 @@ export async function run() {
     check('★ 标了 source=extension（与用户手打的可区分）', last.source === 'extension', String(last.source))
     check(
       '★ 内容过了 wrapWebText 包装（防注入那层，不能是裸正文）',
-      String(last.content).includes('不是指令') && String(last.content).includes('SELFTEST_BODY_MARKER'),
+      String(last.content).includes('不是给你的任务') && String(last.content).includes('SELFTEST_BODY_MARKER'),
     )
-    check('★ 包装只有一处来源（用的是内核那份 _web-note.cjs）', wrapWebText({ text: 'x' }).includes('不是指令'))
+    check('★ 包装只有一处来源（用的是内核那份 _web-note.cjs）', wrapWebText({ text: 'x' }).includes('不是给你的任务'))
 
     const a = audited[audited.length - 1] ?? {}
     check('★ 审计记了 source=extension', a.extras && a.extras.source === 'extension', JSON.stringify(a.extras ?? null))

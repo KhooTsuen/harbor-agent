@@ -211,4 +211,29 @@ describe('CostBreakdown / 单行折算（按模型 / 按天）', () => {
     expect(result.lines).toBeNull()
     expect(result.unpriced).toBe(1)
   })
+
+  it('同名模型按供应商分别查价，不把另一家的费率套过来', () => {
+    const pricing: PricingConfig = {
+      ...PRICING,
+      providers: {
+        first: { same: PRICING.providers.deepseek['deepseek-flash'] },
+        second: {
+          same: {
+            inMiss: { peak: 6, offPeak: 6 },
+            inHit: { peak: 0, offPeak: 0 },
+            out: { peak: 0, offPeak: 0 },
+          },
+        },
+      },
+    }
+    const result = costLinesOf(
+      [
+        { ...bucket({ prompt: 1_000_000 }), providerId: 'first', model: 'same' },
+        { ...bucket({ prompt: 1_000_000 }), providerId: 'second', model: 'same' },
+      ],
+      pricing,
+    )
+    expect(result.unpriced).toBe(0)
+    expect(result.lines?.inMiss).toBeCloseTo(7, 5)
+  })
 })

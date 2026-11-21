@@ -3,8 +3,7 @@
 
 const mcp = require('../mcp.cjs')
 const approvals = require('./approval.cjs')
-/* 卡片授权（用户点了「允许写」）要实时复查 —— 见 tools/index.cjs 里那段 */
-const userGrants = require('../user-grants.cjs')
+const writeException = require('./write-exception.cjs')
 const riskGate = require('./risk-gate.cjs')
 const scaleGate = require('./scale-gate.cjs')
 const writeDiff = require('../write-diff.cjs')
@@ -109,6 +108,11 @@ async function execute(name, args, ctx = {}) {
     return text
   }
 
+  if (ctx.allowNetwork === false && (tool.network === true || name.startsWith('edge_'))) {
+    auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '本轮约束禁止联网' })
+    return `错误：本轮对话禁止联网，${name} 被运行时拒绝。`
+  }
+
   /* ── ①′ 规模（A2）：**这里只看看**，把这个代价顺手写进「已经要弹的那个确认框」──
      ★ 为什么不在这一步拦：危险度该先判（会不会毁东西），规模是**最后一道**问询。
        `docs/安全模型.md` §8 的原话是「缺第三层：规模」—— 补的是**没人问**的那种
@@ -124,17 +128,13 @@ async function execute(name, args, ctx = {}) {
         ]
 
   /* ── ② 风险分级（只有 run_shell 有）── */
-  const verdict = name === 'run_shell' ? risk.classify(args?.command) : null
+  const verdict = name === 'run_shell' ? risk.classify(String(args?.command ?? '')) : null
   let summary = tool.summarize ? tool.summarize(args) : `${name}(${JSON.stringify(args).slice(0, 120)})`
   /* ★ 必须在 risk-gate **之前**声明：那边问过之后要把批准结果回填进来（放下面会 TDZ） */
   let approval = null
 
   if (verdict) {
-    /*
-     * 风险那一关拆在 `risk-gate.cjs`（那边管「该跑 / 该问 / 该拒」，
-     * 这里只负责把结果变成行为）。为什么不在这里判断：这个文件是唯一咽喉，
-     * 但也是行数最紧的一个 —— 加完那段说明就破 300 行。
-     */
+    /* 风险判定与交互统一由 risk-gate 处理。 */
     const gated = await riskGate.gate({
       name,
       args,
@@ -165,39 +165,38 @@ async function execute(name, args, ctx = {}) {
     auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '本次对话关闭工具' })
     return `错误：本次对话已关闭工具调用，${name} 被拒绝。`
   }
-  if (ctx.allowWrite === false && MUTATING_TOOLS.has(name)) {
-    /* 只读轮放行安全只读命令；卡片上刚点过「允许写」也立即放行（ctx 是建时算的，见 user-grants） */
-    if (
-      !readonlyAllow.allowedInReadonly(name, args) &&
-      !userGrants.cardGranted(ctx.sessionId, ctx.taskId)
-    ) {
+  if (ctx.allowWrite === false && MUTATING_TOOLS.has(name) && !readonlyAllow.allowedInReadonly(name, args)) {
+    const approvedArgs = await writeException.request(name, args, ctx)
+    if (!approvedArgs) {
       auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '本轮约束禁止写入' })
       return `错误：本轮对话的运行时约束是「只分析，不修改」，${name} 被拒绝。`
     }
+    args = approvedArgs
+    ctx = { ...ctx, approvedWriteTarget: approvedArgs.path }
+    approval = true
   }
   /* B / C 两道硬化闸（判据/话术/刹车都在 pre-write-gate.cjs，那里自己记审计） */
   const preWrite = preWriteGate.check({ name, args, ctx })
-  if (preWrite) return preWrite
+  if (preWrite) return ctx.wantMeta === true ? { text: preWrite, toolOk: false } : `错误：${preWrite}`
   if (ctx.temporary && name === 'remember') {
     auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '临时对话禁止写长期记忆' })
     return '错误：这是临时对话，禁止写入长期记忆。'
-  }
-  /* 联网门：search_web 与 download 都算「要去网上」—— 本轮说不要联网时都得拦下 */
-  if (ctx.allowNetwork === false && (name === 'search_web' || name === 'download' || name.startsWith('edge_'))) {
-    auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '本轮约束禁止联网' })
-    return `错误：本轮对话禁止联网，${name} 被运行时拒绝。`
   }
   if (ctx.permission === 'readonly' && (isWrite || MUTATING_TOOLS.has(name))) {
     auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '只读模式拒绝' })
     return `错误：当前是「只读」权限，${name} 被拒绝。需要在设置里放宽权限。`
   }
 
-  if (isWrite && typeof ctx.confirm === 'function') {
+  if (isWrite) {
     /* ask 档：确认；full 档：只读+低风险的 shell 不打扰，写文件也不打扰 */
-    const needAsk = ctx.permission === 'ask' && !riskApproved
+    const needAsk = ctx.permission === 'ask' && !riskApproved && approval !== true
     if (needAsk) {
+      if (typeof ctx.confirm !== 'function') {
+        auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '写操作没有可用的确认界面' })
+        return '错误：这次操作需要授权，但没有可用的确认界面。'
+      }
       /* AG-036：把「这次会改成什么」送进确认框 —— 只有 write_file / edit_file 算得出 diff */
-      const view = writeDiff.preview({ tool: name, args, workdir: ctx.workdir })
+      const view = writeDiff.previewAuthorized({ tool: name, args, ctx })
       approval = await approvals.ask(ctx, {
         kind: 'write',
         name,
@@ -218,6 +217,7 @@ async function execute(name, args, ctx = {}) {
         })
         return `用户拒绝了这个操作：${summary}`
       }
+      if (view.target) ctx = { ...ctx, approvedWriteTarget: view.target }
     }
   }
 

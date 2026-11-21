@@ -111,6 +111,17 @@ describe('重试回滚：屏幕上只剩一份', () => {
     expect(state.content).toBe('')
   })
 
+  it('重试提示不清空正在显示的内容，收到新尝试边界才回滚', () => {
+    const { state } = makeState([{ content: '', reasoning: '' }])
+    handleStreamEvent({ type: 'content', text: '旧正文' }, state)
+    handleStreamEvent({ type: 'reasoning', text: '旧思考' }, state)
+    handleStreamEvent({ type: 'retry', keepStream: true }, state)
+    expect(state.content).toBe('旧正文')
+    expect(handleStreamEvent({ type: 'stream_reset' }, state).handled).toBe(true)
+    expect(state.content).toBe('')
+    expect(state.reasoning).toBe('')
+  })
+
   it('没有半截可退 → 不写字段（不制造无谓重渲）', () => {
     const { state, patches } = makeState([{ content: '上一轮', reasoning: '' }])
     const before = patches.length

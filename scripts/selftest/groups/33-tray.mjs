@@ -19,7 +19,7 @@ import Module from 'node:module'
    ══════════════════════════════════════════════════════════════ */
 
 /** 假 electron：Tray / Menu / app 都记下被怎么用了 */
-function fakeElectron() {
+function fakeElectron({ failMenu = false } = {}) {
   const trays = []
   const menus = []
   class FakeTray {
@@ -34,6 +34,9 @@ function fakeElectron() {
     /* 真的 Tray 有 destroy；退出时要靠它把图标摘掉（用户报过「退出后还在」） */
     destroy() {
       this.destroyed += 1
+    }
+    isDestroyed() {
+      return this.destroyed > 0
     }
     setToolTip(text) {
       this.tooltip = text
@@ -54,6 +57,7 @@ function fakeElectron() {
   }
   class FakeMenu {
     static buildFromTemplate(template) {
+      if (failMenu) throw new Error('fixture menu failure')
       const menu = { template }
       menus.push(menu)
       return menu
@@ -210,7 +214,8 @@ export async function run() {
 
   group('托盘 / 接线')
   const mainSrc = readFileSync(join(ROOT, 'electron/main.cjs'), 'utf8')
-  check('★ 点 × 走的是「藏到托盘」而不是直接关', /event\.preventDefault\(\)[\s\S]{0,200}hideToTray\(win\)/.test(mainSrc))
+  check('★ 点 × 只有成功藏到托盘才取消关窗', mainSrc.includes('if (hideToTray(win)) event.preventDefault()'))
+  check('二次启动走能恢复并显示隐藏窗口的入口', /second-instance[^\n]*showWindow\(\)/.test(mainSrc))
   check('托盘拿到了通知器（提示复用同一套系统通知）', mainSrc.includes('notify: trayNotifier?.notify'))
   const handlersSrc = readFileSync(join(ROOT, 'electron/register-handlers.cjs'), 'utf8')
   /* 通知器**在**交回去的清单里就行 —— 清单里后来还多了别的东西（如 schedules），
@@ -230,4 +235,10 @@ export async function run() {
     `${before} → ${fake.trays[0]?.destroyed}`,
   )
   check('销毁后再调不报错（幂等）', (trayModule.destroyTray(), true))
+
+  const brokenElectron = fakeElectron({ failMenu: true })
+  const broken = loadTray(brokenElectron)
+  const hidden = fakeWindow()
+  broken.setupTray()
+  check('初始化中途失败清理托盘，且不能藏窗', brokenElectron.trays[0]?.destroyed === 1 && broken.hideToTray(hidden.win) === false && hidden.calls.length === 0)
 }

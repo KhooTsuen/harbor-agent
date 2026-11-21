@@ -22,7 +22,9 @@ export function DoneStep({
   return (
     <>
       <Check size={26} className="mb-3" style={{ color: colorOf('completed') }} />
-      <h1 className="text-lg text-fg-primary">可以开始了</h1>
+      <h1 tabIndex={-1} className="text-lg text-fg-primary">
+        可以开始了
+      </h1>
       <p className="mt-2 text-dense leading-relaxed text-fg-secondary">
         配置已经完成。建议先发送一条只读示例，让 Agent 列出工作目录并给出建议；
         它不会修改文件，后续需要写入时仍会先征求你的确认。

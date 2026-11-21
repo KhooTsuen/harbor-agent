@@ -9,13 +9,13 @@ const codexCli = require('./codex-cli.cjs')
 const kinds = require('./provider-kinds.cjs')
 const log = require('./log.cjs')
 const configCore = require('./config.cjs')
-/* ★ 辅助任务（上下文压缩）**不复用主任务的 provider** —— 主模型可能是 CLI 后端
-   （没有 baseUrl），拿它走 llm.chatStream 必失败。判据见 aux-model.cjs。 */
+/* 自动压缩优先沿用当前请求，跨供应商需要显式设置场景。 */
 const auxModel = require('./aux-model.cjs')
 const errors = require('./errors.cjs')
 const observer = require('./error-observer.cjs')
 const perfMarks = require('./perf-marks.cjs')
 const loopGuard = require('./loop-guard.cjs')
+const { LIMIT_CODE } = require('./limits.cjs')
 
 /** 换一家也不会变好的错误 → 不换家（种类名来自 errors.cjs，唯一真相源）：
     auth（key 无效，换家用的是别家额度）· bad_request（请求本身不被接受）·
@@ -50,7 +50,7 @@ function logAttempt(target, options, model, extra) {
 
 /**
  * 调模型，带**重试**与**降级**。两层：①同供应商重试 N 次（指数退避）；②换供应商继续，
- * 但要明确告诉用户。三种情况不重试：用户中断、认证失败、上下文超限（该压缩，不是改重发）。
+ * 但要明确告诉用户。中断和认证失败不重试；上下文超限只在压缩成功后重新发。
  */
 async function callModel(options) {
   /* AG-037：整次调用计时（含重试与降级 —— 用户等的是这个总数） */
@@ -71,12 +71,7 @@ async function callModelInner(options, emit) {
     retryOn: ['timeout', 'rate_limit', 'server', 'network'],
   }
 
-  /*
-   * ★ 两件事必须分开（2026-11-07 修）：
-   *   ① `attempts` = **同一家内**重试几次 —— 与用户选的是谁无关，任何时候都有效。
-   *   ② `enabled`  = 这家彻底不行了要不要**换成另一家** —— 那是「谁在回答你」变了。
-   *   以前两者共用一个开关：关掉降级 → 连同一家的重试都没了（实测 500 只发一次）。
-   */
+  // 同供应商重试和跨供应商切换是两个独立选项。
   const retries = Math.max(0, Number(fb.attempts) || 0)
   /* 候选 = 你选的那家；只有用户开了降级、且另有一家真提供这个模型，才多一个 */
   const candidates = [provider]
@@ -108,12 +103,14 @@ async function callModelInner(options, emit) {
      * ★ 不再与 `fb.enabled` 挂钩：那是「要不要换家」的开关，不该管重试。
      */
     const maxAttempts = index === 0 ? retries : 0
-    const preparedMessages = await require('./vision-messages.cjs').prepareMessages(options.messages, {
+    const prepare = () => require('./vision-messages.cjs').prepareMessages(options.messages, {
       config, provider: target, model, signal, allowNetwork: options.allowNetwork, emit,
     })
+    let preparedMessages = await prepare()
 
     for (let attempt = 0; attempt <= maxAttempts; attempt += 1) {
       if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
+      options.onAttemptStart?.()
 
       try {
         /* ★ 按**后端种类**分流 —— 全项目只有这一处（设计 §3）：codex-cli → CLI 适配器，
@@ -157,6 +154,7 @@ async function callModelInner(options, emit) {
         /* 真实用量入账：只认**上游自己报的** usage（没有就是 null → 标未知，不估算） */
         logAttempt(target, options, model, {
           outcome: 'ok',
+          usageCountedByCaller: typeof options.onUsage === 'function' && options.usageCountedByCaller !== false,
           retryIndex: attempt,
           usage: result.usage ?? null,
           ttftMs: result.ttftMs ?? null,
@@ -164,6 +162,7 @@ async function callModelInner(options, emit) {
         })
         return result
       } catch (error) {
+        if (error?.code === LIMIT_CODE) throw error
         const info = errors.classify(error)
         lastError = error
         log.warn(`模型调用失败（${target.id} · ${info.kind}）：${info.message}`)
@@ -190,16 +189,18 @@ async function callModelInner(options, emit) {
              压完还超限说明不是「历史太长」而是「单条太长」，再压也没用，直接报错。 */
           if (!compacted && Array.isArray(options.messages) && options.messages.length > 4) {
             compacted = true
-            /* ★ 不传主任务那个 provider：压缩是**辅助任务**，自己挑 HTTP 后端（见 compactMessages） */
-            await compactMessages({ messages: options.messages, config: options.config, emit: options.emit })
-            continue
+            if (await compactMessages({ ...options, provider: target, model })) {
+              preparedMessages = await prepare()
+              attempt -= 1
+              continue
+            }
           }
           throw error
         }
-        if (!errors.shouldRetry(info, attempt, fb)) break
+        if (attempt >= maxAttempts || !errors.shouldRetry(info, attempt, fb)) break
 
         const wait = errors.backoffMs(attempt, info.kind)
-        emit?.({ type: 'retry', attempt: attempt + 1, kind: info.kind, hint: info.hint, wait })
+        emit?.({ type: 'retry', attempt: attempt + 1, kind: info.kind, hint: info.hint, wait, keepStream: true })
         await sleep(wait)
       }
     }
@@ -243,14 +244,13 @@ function sleep(ms) {
 /**
  * AG-016：把历史压成一段摘要，**就地**换掉 `messages`（`loop.cjs` 用的是同一个数组引用，
  * 下一轮直接用短的）。压缩失败**不掩盖原来的错**：记日志，调用方照旧抛 context_overflow。
- * ★ 用**辅助后端**（`resolveAux`）而非主任务那个：主模型可能是 codex-cli（baseUrl 空串）
- *   → `llm.chatStream` 必失败。拿不到辅助后端就如实记一条跳过。 */
-async function compactMessages({ messages, config, emit }) {
+ * 没有可用且已授权的压缩模型时，不原样再请求一次。 */
+async function compactMessages({ messages, config, emit, provider, model, signal }) {
   try {
-    const aux = auxModel.resolveAux(config, { scene: 'compact' })
+    const aux = auxModel.resolveAux(config, { scene: 'compact', provider, model })
     if (!aux) {
-      log.warn('自动压缩跳过：没有能走 HTTP 的供应商（辅助任务不复用 CLI 后端）')
-      return
+      log.warn('自动压缩跳过：当前请求无法用于压缩，且没有可用的已指定压缩模型')
+      return false
     }
     const compact = require('./compact.cjs')
     const summary = await compact.summarize({
@@ -259,6 +259,7 @@ async function compactMessages({ messages, config, emit }) {
       chatPath: aux.provider.chatPath,
       model: aux.model,
       messages,
+      signal,
       /* 2026-10-20：以前没传窗口 → 自动压缩整段发，超长会话必 400 */
       maxInputTokens: compact.windowOf(aux.provider, aux.model),
     })
@@ -267,9 +268,11 @@ async function compactMessages({ messages, config, emit }) {
     messages.push(...rebuilt)
     emit?.({ type: 'compacted', summary: summary.slice(0, 200), kept: rebuilt.length })
     log.info(`上下文超限：已压缩到 ${rebuilt.length} 条消息`)
+    return true
   } catch (error) {
     log.warn(`自动压缩失败：${error instanceof Error ? error.message : error}`)
   }
+  return false
 }
 
 function mergeUsage(a, b) {
@@ -290,9 +293,4 @@ function mergeUsage(a, b) {
   }
 }
 
-module.exports = {
-  callModel,
-  mergeUsage,
-  /* 保留 loop-result 的旧导出接口。 */
-  ...require('./loop-result.cjs'),
-}
+module.exports = { callModel, mergeUsage, ...require('./loop-result.cjs') }

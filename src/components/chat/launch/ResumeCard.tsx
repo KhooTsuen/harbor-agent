@@ -82,7 +82,7 @@ export function ResumeCard({
                   <Button
                     variant="primary"
                     size="sm"
-                    onClick={() => useThreadStore.getState().resumeTask(task.id)}
+                    onClick={() => useThreadStore.getState().resumeTask(task.id, task.sessionId)}
                   >
                     继续
                   </Button>

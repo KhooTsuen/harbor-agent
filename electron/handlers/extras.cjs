@@ -195,7 +195,7 @@ function register({ ipcMain }) {
   /** 重启所有 MCP 服务器（改了配置之后用） */
   ipcMain.handle('mcp:restart', async () => {
     const servers = config.get().mcp.servers
-    const result = await mcp.startAll(servers)
+    const result = await mcp.startAll(servers, { restart: true })
     log.info(`MCP 重启完成，${result.length} 个服务器`)
     return { ok: true, servers: result }
   })

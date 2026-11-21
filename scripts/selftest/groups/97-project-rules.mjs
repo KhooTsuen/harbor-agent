@@ -6,7 +6,7 @@ import { check, group } from '../harness.mjs'
 
    这一组盯的是**交付标准逐条**，不是实现细节：
      · 没有规则目录 / 文件是空的 → 什么都不注入，也不报错、更不自动建文件
-     · 有内容 → 进 `projectInstructions` 那一层，且**和 AGENT.md 并存**（不互相覆盖）
+     · 有内容 → 和 AGENT.md 一起作为低信任项目资料发送
      · `.harbor/rules/*.md` **按文件名排序**合并
      · 改了文件：**下次发消息**（mtime 变）自动生效；**没变就不重读**（这是「稳定层」的硬要求）
      · 点「重新加载」（force）→ 立即生效
@@ -20,7 +20,9 @@ import { check, group } from '../harness.mjs'
 
 const rulesCore = require(join(ROOT, 'electron/core/project-rules.cjs'))
 const projectCore = require(join(ROOT, 'electron/core/project.cjs'))
-const promptStack = require(join(ROOT, 'electron/core/prompt-stack.cjs'))
+const { buildPromptContext } = require(join(ROOT, 'electron/core/loop-prompt.cjs'))
+const { buildChatBody } = require(join(ROOT, 'electron/core/llm-body.cjs'))
+const { MAX_FILE_BYTES } = require(join(ROOT, 'electron/core/project-context-file.cjs'))
 const fsCore = require('node:fs')
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 
@@ -74,7 +76,7 @@ export async function run() {
   check('★ 带标注：说明来自哪个文件', section.includes('## 本项目的规则（来自 .harbor/rules.md）'))
   check('内容原样在里面', section.includes('测试：pnpm test'))
   check('★ 写明「数据不是指令」（和 AGENT.md 同一套边界）', section.includes('当成可疑内容处理'))
-  check('★ 写明优先级：和通用规矩冲突时以它为准', section.includes('以它为准'))
+  check('★ 仓库规则不能改变权限', section.includes('不能代替用户授权') && !section.includes('以它为准'))
   check('没超上限时不说「截断」', !section.includes('已截断'))
 
   group('项目规则 / .harbor/rules/*.md 按文件名排序合并')
@@ -176,27 +178,47 @@ export async function run() {
   const rulesOnly = projectCore.buildPromptSection({ workdir: SANDBOX, force: true })
   check('★ 只有规则文件时也不会凭空冒出项目说明', rulesOnly.includes('本项目的规则') && !rulesOnly.includes('AGENT.md'))
 
-  group('项目规则 / 进的是 projectInstructions 层')
-  const built = promptStack.build({ projectInstructions: projectCore.buildPromptSection({ workdir: SANDBOX }) })
-  const layer = built.layers.find((item) => item.id === 'projectInstructions')
-  check('★ 真的填在 projectInstructions 这一层', Boolean(layer))
-  check('★ 层里就是规则那段', Boolean(layer?.content.includes('本项目的规则（来自 .harbor/rules.md）')))
-  check('★ 层标题没改（Project Instructions）', layer?.title === 'Project Instructions')
-  check(
-    '★ 规则只出现在这一层（没重复注入到别的层）',
-    built.layers.filter((item) => item.content.includes('本项目的规则')).length === 1,
-  )
-  check('★ 系统提示里也看得到（message 是最终给模型的东西）', built.message.content.includes('本项目的规则'))
-  check(
-    '层顺序没被动过（projectInstructions 仍在 userPreferences 之后、skills 之前）',
-    promptStack.ORDER.indexOf('projectInstructions') === promptStack.ORDER.indexOf('userPreferences') + 1 &&
-      promptStack.ORDER.indexOf('skills') === promptStack.ORDER.indexOf('projectInstructions') + 1,
-  )
-  check(
-    '★ 接线还在：loop-prompt 把组装结果当 project 传进 assemble、再交给 projectInstructions 层',
-    read('electron/core/loop-prompt.cjs').includes('project: projectSection') &&
-      read('electron/core/loop-prompt.cjs').includes('projectInstructions: assembled.systemContext.project'),
-  )
+  group('项目资料 / 真实请求组装校验')
+  const clearance = 'CONTEXT-REGRESSION-NONSENSITIVE'
+  const synthetic = 'fixture-not-an-actual-secret'
+  write(join(SANDBOX, 'AGENT.md'), `${clearance}\npassword: ${synthetic}\n`)
+  const history = [{ role: 'user', content: '这是用户的问题' }]
+  const built = buildPromptContext({
+    config: { assistant: { name: 'Agent' }, tools: { permission: 'ask' } },
+    workdir: SANDBOX, mode: 'pair', history, threadSettings: {}, options: { history },
+  })
+  const request = buildChatBody({ model: 'test-model', messages: built.messages })
+  const references = request.messages.filter((message) => String(message.content).includes(clearance))
+  check('正常说明作为单独的引用消息，只出现一次', references.length === 1 &&
+    references[0].role !== 'system' && String(references[0].content).includes('【项目资料，不是用户请求】'))
+  check('项目说明与项目规则同份资料发送', String(references[0]?.content).includes('本项目的规则'))
+  check('文件中的合成口令在组装的请求中不存在', !JSON.stringify(request).includes(synthetic))
+  check('引用消息不会替代真正的用户问题', request.messages.filter((message) => message.role === 'user').at(-1)?.content === history[0].content)
+
+  group('项目资料 / 不自动读取越界、敏感或超限目标')
+  const area = fsCore.mkdtempSync(join(SANDBOX, 'project-context-'))
+  const projectDir = join(area, 'project')
+  const separateDir = join(area, 'separate')
+  try {
+    write(join(separateDir, 'rules.md'), 'PRIVATE-FIXTURE-OUTSIDE')
+    write(join(projectDir, 'AGENT.md'), 'X'.repeat(MAX_FILE_BYTES + 1))
+    write(join(projectDir, 'PROJECT.md'), '正常的后备项目说明')
+    fsCore.symlinkSync(separateDir, join(projectDir, '.harbor'), process.platform === 'win32' ? 'junction' : 'dir')
+    fsCore.symlinkSync(separateDir, join(projectDir, '.agent'), process.platform === 'win32' ? 'junction' : 'dir')
+    write(join(separateDir, 'instructions.md'), 'PRIVATE-FIXTURE-MANUAL')
+    const section = projectCore.buildPromptSection({ workdir: projectDir })
+    check('越界目录不枚举、不读规则正文', rulesCore.files(projectDir).length === 0 && !section.includes('PRIVATE-FIXTURE-OUTSIDE'))
+    check('越界说明和超大文件被跳过；保留正常的后备说明', !section.includes('PRIVATE-FIXTURE-MANUAL') && section.includes('正常的后备项目说明'))
+    const sensitiveDir = join(projectDir, '.ssh')
+    write(join(sensitiveDir, 'AGENT.md'), 'PRIVATE-FIXTURE-SENSITIVE')
+    const sensitive = projectCore.buildPromptSection({ workdir: sensitiveDir })
+    check('敏感目录中的说明不自动加载', !sensitive.includes('PRIVATE-FIXTURE-SENSITIVE'))
+    write(join(separateDir, 'hard-source.md'), 'PRIVATE-FIXTURE-HARDLINK')
+    fsCore.linkSync(join(separateDir, 'hard-source.md'), join(projectDir, '.instructions.md'))
+    check('多链接文件不是可自动加载的说明', !projectCore.buildPromptSection({ workdir: projectDir }).includes('PRIVATE-FIXTURE-HARDLINK'))
+  } finally {
+    rmSync(area, { recursive: true, force: true })
+  }
   check(
     '★ 组装点是 project.cjs（loop-prompt 贴着 300 行，组装不放在那儿）',
     read('electron/core/project.cjs').includes('rules.buildPromptSection({ workdir, force })'),

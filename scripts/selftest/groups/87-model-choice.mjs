@@ -1,4 +1,5 @@
-import { join, readFileSync, ROOT, require } from '../env.mjs'
+import { runInNewContext } from 'node:vm'
+import { createRequire, join, readFileSync, ROOT, require, SANDBOX } from '../env.mjs'
 import { check, group } from '../harness.mjs'
 
 /* ══════════════════════════════════════════════════════════════
@@ -13,10 +14,10 @@ import { check, group } from '../harness.mjs'
    于是「选了什么、界面上写着什么」和「实际用谁」是两码事，而且**一声不吭**
    —— 这正是用户说的「看似可用但实际无法正常使用」。
 
-   这一组钉四件事：
+   这一组覆盖：
      · 注入规则本身（`model-select.withRequestedModel`，纯函数）
      · 注入后供应商按**模型**挑（`config.providerForModel(model, cfg)`）
-     · 四个接口点真的接上了（源码钉子 —— 少一处就退回那个 bug）
+     · 发送与预检行为，以及选择器、运行循环和压缩的接线
    ══════════════════════════════════════════════════════════════ */
 
 const modelSelect = require(join(ROOT, 'electron/core/model-select.cjs'))
@@ -42,6 +43,50 @@ function twoProviders() {
       enabled: true,
     },
   ]
+}
+
+/** 跑真实 IPC 入口；截住模型调用和 MCP 登记，不触网、不改全局配置。 */
+function chatProbe(file, config, activeProvider) {
+  const module = { exports: {} }
+  const requireFromChat = createRequire(file)
+  let observed
+  let handleSend
+  const deps = {
+    '../core/config.cjs': {
+      ...configCore,
+      get: () => config,
+      activeProvider: () => activeProvider,
+      providerForModel(model, cfg) {
+        observed.lookup = { model, config: cfg }
+        return configCore.providerForModel(model, cfg ?? config)
+      },
+    },
+    '../core/codex-mcp-lifecycle.cjs': {
+      registerRun: (_id, { vision }) => { observed.provider = vision.provider },
+      unregisterRun() {},
+    },
+    '../core/error-observer.cjs': { flush() {} },
+    './chat-run.cjs': {
+      runTurn({ effective }) {
+        observed.effective = effective
+        return { turns: 1, toolRuns: [] }
+      },
+    },
+  }
+  runInNewContext(readFileSync(file, 'utf8'), {
+    module, AbortController, console, require: (id) => deps[id] ?? requireFromChat(id),
+  }, { filename: file })
+  module.exports.register({
+    ipcMain: { handle(channel, handler) { if (channel === 'chat:send') handleSend = handler } },
+    send: (_channel, event) => { observed.events.push(event) },
+    streams: new Map(),
+    getWorkdir: () => SANDBOX,
+  })
+  return async (requestId, selection) => {
+    observed = { events: [] }
+    const result = await handleSend(null, { requestId, ...selection })
+    return { ...observed, result }
+  }
 }
 
 export async function run() {
@@ -99,12 +144,33 @@ export async function run() {
   const empty = configCore.providerForModel('', { providers })
   check('模型为空 → 走 activeProvider（旧行为）', empty !== null)
 
-  /* ── ③ 四个接口点真接上了（源码钉子）───────────────── */
+  /* ── ③ 四个接口点真接上了 ────────────────────────── */
   group('会话级模型 / 四个接口点')
-  const chatSrc = readFileSync(join(ROOT, 'electron/handlers/chat.cjs'), 'utf8')
+  const chatFile = join(ROOT, 'electron/handlers/chat.cjs')
+  const chatSrc = readFileSync(chatFile, 'utf8')
+  const sameModel = 'shared-model'
+  const chatProviders = providers.map((p) => ({ ...p, models: [...p.models, sameModel] }))
+  const [chatA, chatB] = chatProviders
+  const chatConfig = {
+    ...baseConfig,
+    providers: chatProviders,
+    assistant: { ...baseConfig.assistant, model: 'model-a' },
+  }
+  const sendProbe = chatProbe(chatFile, chatConfig, chatA)
+  const selected = await sendProbe('model-choice-selected', { model: ` ${sameModel} `, modelProviderId: 'p-b' })
+  const defaulted = await sendProbe('model-choice-default', {})
+  const collaborative = await sendProbe('model-choice-collab', {
+    model: 'gpt-5.5',
+    modelProviderId: 'missing',
+    collab: { planner: { kind: 'openai', model: 'gpt-5.5', providerId: 'p-b' } },
+  })
   check(
-    '★ chat.cjs 用 withRequestedModel 注入（而不是只读全局 config）',
-    chatSrc.includes('withRequestedModel(current, payload?.model)'),
+    '★ chat:send 注入会话模型和单模型供应商绑定，未选择用全局，协作不继承单模型绑定',
+    selected.result.ok === true && selected.effective?.assistant.model === sameModel &&
+      selected.effective?._modelProviderId === 'p-b' &&
+      defaulted.result.ok === true && defaulted.effective === chatConfig &&
+      collaborative.result.ok === true && collaborative.effective?.assistant.model === 'gpt-5.5' &&
+      collaborative.effective?._modelProviderId === undefined && chatConfig.assistant.model === 'model-a',
   )
   check(
     '★ loop.run 收到的是注入后的配置',
@@ -131,19 +197,36 @@ export async function run() {
   const compactSrc = readFileSync(join(ROOT, 'electron/handlers/compact.cjs'), 'utf8')
   check(
     '压缩那条路也按会话模型挑供应商（不然换了模型压缩会 400）',
-    compactSrc.includes('config.providerForModel(requestedModel)'),
+    compactSrc.includes('config.providerForModel(model, cfg)') && compactSrc.includes("resolveAux(cfg, { scene: 'compact', provider, model })"),
   )
 
   const turnsSrc = readFileSync(join(ROOT, 'src/stores/thread/turns.ts'), 'utf8')
+  const dispatch = turnsSrc.match(
+    /const result = await sendChat\(\s*buildSendPayload\(\{([\s\S]*?)^\s*\}\),\s*\)/m,
+  )?.[1] ?? ''
+  const { buildSendPayload } = require(join(ROOT, 'src/stores/thread/turnPayload.ts'))
+  const payloadOptions = {
+    requestId: 'model-choice-payload', resumeTaskId: '', requestTime: 1,
+    mode: 'pair', messages: [], sessionId: 'session-model-choice',
+  }
+  const boundPayload = buildSendPayload({ ...payloadOptions, model: sameModel, modelProviderId: 'p-b' })
+  const legacyPayload = buildSendPayload({ ...payloadOptions, model: sameModel })
+  const defaultPayload = buildSendPayload({ ...payloadOptions, model: '', modelProviderId: 'p-b' })
   check(
-    '★★ 渲染层**真的把模型发给内核**（这个 bug 的第一处断点）',
-    /\{ model: thread\.model \}/.test(turnsSrc),
-    'sendChat payload 里应有 model',
+    '★★ sendChat 载荷带会话模型和显式供应商；未选模型不带两字段',
+    /^\s*model:\s*thread\?\.model,\s*$/m.test(dispatch) &&
+      /^\s*modelProviderId:\s*thread\?\.modelProviderId,\s*$/m.test(dispatch) &&
+      boundPayload.model === sameModel && boundPayload.modelProviderId === 'p-b' &&
+      legacyPayload.model === sameModel && !Object.hasOwn(legacyPayload, 'modelProviderId') &&
+      !Object.hasOwn(defaultPayload, 'model') && !Object.hasOwn(defaultPayload, 'modelProviderId'),
+    '核对 runElectronTurn → sendChat(buildSendPayload(...)) 及实际载荷',
   )
-  const pickerSrc = readFileSync(join(ROOT, 'src/components/chat/Composer.tsx'), 'utf8')
+  const composerSrc = readFileSync(join(ROOT, 'src/components/chat/Composer.tsx'), 'utf8')
+  const pickerSrc = readFileSync(join(ROOT, 'src/components/chat/composer/CollabPicker.tsx'), 'utf8')
   check(
-    '选择器写的还是会话自己的 model（会话级，不是改全局）',
-    pickerSrc.includes('setThreadModel(activeThreadId, id)'),
+    '选择器把所选模型和供应商写到当前会话（不是改全局）',
+    /onModel\(option\.model\s*\?\?\s*'',\s*option\.providerId\)/.test(pickerSrc) &&
+      /<CollabPicker\b[^>]*\bonModel=\{\(id,\s*providerId\)\s*=>\s*\{\s*if\s*\(activeThreadId\)\s*setThreadModel\(activeThreadId,\s*id,\s*providerId\)\s*\}\}/.test(composerSrc),
   )
 
   /*
@@ -183,8 +266,20 @@ export async function run() {
     wrong.length === 0,
     wrong.join('; ') || `扫了 ${electronFiles.length} 个 .cjs`,
   )
+  const byName = await sendProbe('model-choice-by-name', { model: 'gpt-5.5' })
+  const stale = await sendProbe('model-choice-stale', { model: 'gpt-5.5', modelProviderId: 'p-a' })
+  const missing = await sendProbe('model-choice-missing', { model: sameModel, modelProviderId: 'missing' })
+  const rejectedBinding = (probe) =>
+    probe.result.ok === false && /指定的供应商已不可用或不再提供此模型/.test(probe.result.error) &&
+    probe.events.some((event) => event.type === 'error' && event.message === probe.result.error) &&
+    probe.effective === undefined && probe.lookup === undefined
   check(
-    '★ chat.cjs 的供应商预检也按会话模型挑（不然预检和实际用的不是一家）',
-    chatSrc.includes('config.providerForModel(effective.assistant.model)'),
+    '★ chat:send 预检优先使用绑定；旧请求用本轮配置按模型选；失效绑定拒绝且不回退',
+    configCore.providerForModel(sameModel, chatConfig) === chatA &&
+      selected.provider === chatB && selected.lookup === undefined &&
+      defaulted.provider === chatA &&
+      byName.result.ok === true && byName.provider === chatB && byName.effective?.assistant.model === 'gpt-5.5' &&
+      byName.lookup?.model === 'gpt-5.5' && byName.lookup?.config === byName.effective &&
+      rejectedBinding(stale) && rejectedBinding(missing),
   )
 }

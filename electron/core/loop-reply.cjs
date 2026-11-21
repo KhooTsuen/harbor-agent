@@ -23,7 +23,7 @@ const taskCore = require('./task.cjs')
  *   `usage` = 续写那几次调用报回来的用量（没截断时为 null）
  */
 async function finishReply(input) {
-  const { result, messages, emit, callModel, transcript, baseArgs } = input
+  const { result, messages, emit, callModel, baseArgs } = input
   let usage = null
 
   const reply = await replyContinue.completeReply({
@@ -31,8 +31,6 @@ async function finishReply(input) {
     messages,
     emit,
     callModel,
-    /* 第一轮先并进总账 —— 续写那段才是「最后一轮终稿」（见 completeReply 的 added/text 说明） */
-    mergeRound: () => transcript.mergeRound(),
     addUsage: (u) => {
       usage = u ? mergeUsage(usage, u) : usage
     },
@@ -74,7 +72,7 @@ async function finishTurn(input) {
   if (!summaryPhase.wantSummary({ toolRuns })) {
     const reply = await finishReply(rest)
     return {
-      content: rest.transcript.soFar(reply.added || rest.result.content).content,
+      content: rest.transcript.soFar(reply.text).content,
       finalContent: reply.text,
       truncated: reply.cut ? String(reply.reason ?? '') : '',
       usage: reply.usage,
@@ -89,7 +87,7 @@ async function finishTurn(input) {
   if (String(rest.result.content ?? '').trim()) {
     const reply = await finishReply(rest)
     return {
-      content: rest.transcript.soFar(reply.added || rest.result.content).content,
+      content: rest.transcript.soFar(reply.text).content,
       finalContent: reply.text,
       truncated: reply.cut ? String(reply.reason ?? '') : '',
       usage: reply.usage,

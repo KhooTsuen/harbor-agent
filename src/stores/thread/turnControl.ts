@@ -18,6 +18,7 @@ import { queuedMessage } from './messageDraft'
 
 /** 正在进行的真实请求：threadId → requestId */
 const activeRequests = new Map<string, string>()
+const preparing = new Map<string, () => void>()
 const turnWaiters = new Map<string, { promise: Promise<void>; resolve: () => void }>()
 
 /*
@@ -43,13 +44,22 @@ export function disposeTurnWatchdog(threadId: string): void {
 }
 
 /** 这一轮开始了（`runElectronTurn` 里登记） */
-export function beginTurnRequest(threadId: string, requestId: string): void {
+export function beginTurnRequest(
+  threadId: string,
+  requestId: string,
+  cancelPreparation?: () => void,
+): void {
   activeRequests.set(threadId, requestId)
+  if (cancelPreparation) preparing.set(requestId, cancelPreparation)
   let resolve = () => {}
   const promise = new Promise<void>((done) => {
     resolve = done
   })
   turnWaiters.set(threadId, { promise, resolve })
+}
+
+export function markTurnDispatched(requestId: string): void {
+  preparing.delete(requestId)
 }
 
 /** 这一轮结束了 —— 收尾与「发送中止」都要调，别让它一直挂在那儿 */
@@ -62,6 +72,8 @@ export function endTurnRequest(threadId: string): void {
    * （2026-10-07 真机复现，见 confirmEvents.clearPermissionForThread）。
    */
   clearPermissionForThread(threadId)
+  const requestId = activeRequests.get(threadId)
+  if (requestId) preparing.delete(requestId)
   activeRequests.delete(threadId)
   turnWaiters.get(threadId)?.resolve()
   turnWaiters.delete(threadId)
@@ -125,13 +137,19 @@ export async function stopActiveRequest(threadId?: string): Promise<boolean> {
     useUIStore.getState().cancelPermission()
   }
 
+  const stop = async (requestId: string): Promise<boolean> => {
+    const cancel = preparing.get(requestId)
+    if (!cancel) return abortChat(requestId)
+    cancel()
+    return true
+  }
   let stopped = true
   if (threadId) {
     const id = activeRequests.get(threadId)
-    if (id) stopped = await abortChat(id)
+    if (id) stopped = await stop(id)
   } else {
     const ids = [...activeRequests.entries()]
-    const results = await Promise.all(ids.map(([, id]) => abortChat(id)))
+    const results = await Promise.all(ids.map(([, id]) => stop(id)))
     stopped = results.every(Boolean)
   }
   abortMockTurn()
@@ -152,6 +170,26 @@ export function pauseActiveRequest(threadId?: string): void {
     return
   }
   for (const id of activeRequests.values()) void pauseChat(id)
+}
+
+export function controlTaskRun(
+  task: { id: string; sessionId: string },
+  action: 'pause' | 'stop',
+): void {
+  const requestId = activeRequests.get(task.sessionId)
+  const thread = useAppStore.getState().threads.find((item) => item.id === task.sessionId)
+  const ownsRequest =
+    requestId &&
+    thread?.messages.some(
+      (message) => message.execId === requestId && message.execTaskId === task.id,
+    )
+  if (!ownsRequest) {
+    useUIStore.getState().showToast('info', '未找到这项任务的当前执行')
+  } else if (action === 'pause') {
+    pauseActiveRequest(task.sessionId)
+  } else {
+    void stopActiveRequest(task.sessionId)
+  }
 }
 
 /** 按对话记的「正在跑」—— 对应 useThreadStore.sendingThreads */

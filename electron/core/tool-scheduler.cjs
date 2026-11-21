@@ -5,7 +5,7 @@
  *   ① planBatches —— 把一轮的 tool_calls 切成批次：
  *        连续「无依赖只读」且目标不同 → 同一批（可并行）；
  *        其余（写、同目标、非只读）→ 单独一批（串行，保持顺序）。
- *   ② snapshotTargets / partialResultOf —— 写操作前后文件 hash 对比，
+ *   ② snapshotTarget / partialResultOf —— 写操作前后文件元数据对比，
  *        用来做「部分成功检测」：写坏了但文件已经变了 → 重试前必须先看现场。
  *   ③ argsHash —— 同任务里「重复调用」的判据（同名同参）。
  */
@@ -74,34 +74,18 @@ function defaultTarget(call) {
   return ''
 }
 
-const fileHash = (file) => {
+function fileStamp(file) {
   try {
-    return sha(fs.readFileSync(file))
-  } catch {
-    return null
+    const stat = fs.lstatSync(file, { bigint: true })
+    return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : undefined
+  } catch (error) {
+    return error?.code === 'ENOENT' ? null : undefined
   }
 }
 
-/**
- * 写操作前的快照（只覆盖 write_file / edit_file；其余格式原样返回空）。
- *
- * @param {Array} calls
- * @param {{ resolve?: (p: string) => string }} [options]
- */
-function snapshotTargets(calls, { resolve = (p) => p } = {}) {
-  const snap = {}
-  for (const call of calls ?? []) {
-    if (call?.name !== 'write_file' && call?.name !== 'edit_file') continue
-    const raw = call?.args?.path
-    if (typeof raw !== 'string' || !raw) continue
-    try {
-      const abs = resolve(raw)
-      snap[call.id] = { path: abs, before: fileHash(abs) }
-    } catch {
-      /* 路径解析失败留空：拿不到快照就不做部分成功判断 */
-    }
-  }
-  return snap
+/** 只接收写工具已授权的实际目标。无法检查的目标不猜测。 */
+function snapshotTarget(path) {
+  return { path, before: fileStamp(path) }
 }
 
 /**
@@ -109,10 +93,10 @@ function snapshotTargets(calls, { resolve = (p) => p } = {}) {
  *
  * @returns {null | { path: string, changed: boolean, created: boolean }}
  */
-function partialResultOf(snap, call) {
-  const item = snap?.[call?.id]
-  if (!item) return null
-  const after = fileHash(item.path)
+function partialResultOf(item) {
+  if (!item || item.before === undefined) return null
+  const after = fileStamp(item.path)
+  if (after === undefined) return null
   return {
     path: item.path,
     changed: after !== item.before,
@@ -125,7 +109,6 @@ module.exports = {
   isReadonly,
   argsHash,
   planBatches,
-  snapshotTargets,
+  snapshotTarget,
   partialResultOf,
-  fileHash,
 }

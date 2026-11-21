@@ -109,8 +109,7 @@ async function startOne(item, limits) {
     status: 'running',
     error: '',
     attempts: (Number(item.attempts) || 0) + 1,
-    /* 记下这一轮实际开了几条连接（不记的话台账里永远是 0，等于撒谎） */
-    connections: limits.connections,
+    connections: engine.MAX_CONNECTIONS_PER_TASK,
     updatedAt: Date.now(),
   })
   notify({ type: 'started', id: item.id, name: item.name })

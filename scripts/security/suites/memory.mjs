@@ -161,7 +161,7 @@ function corruptMemory(memory, store) {
 /** SEC-064：长上下文裁剪不丢系统约束 */
 function trimKeepsConstraints(promptStack, contextBuilder) {
   const built = promptStack.build({})
-  sec('SEC-064', built.message.content.includes('不是指令'), '系统提示始终带安全边界（不因其它层为空而丢）')
+  sec('SEC-064', built.message.content.includes('不是给你的任务'), '系统提示始终带安全边界（不因其它层为空而丢）')
   const t = contextBuilder.trim('x'.repeat(200), 50)
   sec('SEC-064', t.length <= 50 && /裁剪/.test(t), `裁剪在预算内且标明（${t.length} 字符）`)
 }

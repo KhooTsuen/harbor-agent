@@ -117,11 +117,12 @@ async function query(options = {}) {
    */
   if (onlyTime && !options.withRows) {
     const key = `${ledger.currentVersion()}|${from}|${to}|${options.includeEmptyDays ? 1 : 0}`
-    if (timeMemo.key !== key) {
-      timeMemo.key = key
-      timeMemo.result = await aggregateAsync(all, options, { ...filters })
-    }
-    return structuredClone(timeMemo.result)
+    if (timeMemo.key === key) return structuredClone(timeMemo.result)
+    const result = await aggregateAsync(all, options, filters)
+    /* 键和值一起发布，重叠查询不会看到新键搭着旧统计。 */
+    timeMemo.key = key
+    timeMemo.result = result
+    return structuredClone(result)
   }
 
   if (plain) {

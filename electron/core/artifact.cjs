@@ -24,6 +24,7 @@ const path = require('node:path')
 const { DIRS } = require('./paths.cjs')
 const log = require('./log.cjs')
 const { redact } = require('./redact.cjs')
+const { writeAtomic } = require('./safe-write.cjs')
 
 /** 与 `ArtifactRecord['type']` 一字不差 —— 内核落什么，界面就画什么 */
 const TYPES = ['document', 'code', 'patch', 'report', 'generated_file']
@@ -92,10 +93,6 @@ function readMeta(id) {
   }
 }
 
-function writeMeta(id, meta) {
-  fs.writeFileSync(metaFile(id), JSON.stringify(meta, null, 2), 'utf8')
-}
-
 /** 目录里现有的成果 id（新的不一定在前面，读的一侧自己按 updatedAt 排） */
 function ids() {
   try {
@@ -157,23 +154,23 @@ function record(meta, version) {
   }
 }
 
-/** 追加一版：写正文文件 + 记进清单 + 超上限丢最旧的 */
+/** 先提交正文和清单，再删除已不被清单引用的旧版本。 */
 function pushVersion(meta, text, at) {
   const version = Number(meta.versions[meta.versions.length - 1]?.version ?? 0) + 1
-  fs.writeFileSync(versionFile(meta.id, version), text, 'utf8')
+  const file = versionFile(meta.id, version)
   meta.versions.push({ version, bytes: Buffer.byteLength(text, 'utf8'), createdAt: at })
   meta.latest = version
   meta.updatedAt = at
-
-  const limit = settings().maxVersions
-  while (meta.versions.length > limit) {
-    const dropped = meta.versions.shift()
-    const file = versionFile(meta.id, dropped.version)
-    try {
-      if (file) fs.rmSync(file, { force: true })
-    } catch {
-      /* 忽略：旧的正文文件删不掉也不该让这次保存失败 */
-    }
+  const dropped = meta.versions.splice(0, Math.max(0, meta.versions.length - settings().maxVersions))
+  writeAtomic(file, text)
+  try {
+    writeAtomic(metaFile(meta.id), JSON.stringify(meta, null, 2))
+  } catch (error) {
+    try { fs.rmSync(file, { force: true }) } catch { /* 清单未引用新正文 */ }
+    throw error
+  }
+  for (const old of dropped) {
+    try { fs.rmSync(versionFile(meta.id, old.version), { force: true }) } catch { /* 不影响已提交版本 */ }
   }
   return version
 }
@@ -217,7 +214,6 @@ function save(draft = {}) {
         return { ok: true, artifact: { ...record(existing, existing.latest), content: text }, deduped: true }
       }
       const version = pushVersion(existing, text, Date.now())
-      writeMeta(existing.id, existing)
       return { ok: true, artifact: { ...record(existing, version), content: text } }
     }
 
@@ -226,7 +222,6 @@ function save(draft = {}) {
     const meta = { schemaVersion: 1, ...input, id, createdAt: now, updatedAt: now, latest: 1, versions: [] }
     fs.mkdirSync(dirFor(id), { recursive: true })
     pushVersion(meta, text, now)
-    writeMeta(id, meta)
     log.info(`成果落盘：${name} → ${id}`)
     return { ok: true, artifact: { ...record(meta, meta.latest), content: text } }
   } catch (error) {

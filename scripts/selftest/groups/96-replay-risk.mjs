@@ -17,6 +17,7 @@ import { check, group } from '../harness.mjs'
 import { ROOT, disposeTasks, join, require, taskCore } from '../env.mjs'
 
 const taskIntent = require(join(ROOT, 'electron/core/task-intent.cjs'))
+const taskContext = require(join(ROOT, 'electron/core/task-context.cjs'))
 const recovery = require(join(ROOT, 'electron/core/task-recovery.cjs'))
 const diagnose = require(join(ROOT, 'electron/core/task-diagnose.cjs'))
 
@@ -71,6 +72,28 @@ export function run() {
     check('★ 恢复清单里带上了 replay', item?.replay?.count === 1, JSON.stringify(item?.replay))
     check('恢复清单里也给了人话', String(item?.replay?.note ?? '').includes('结果不明'))
 
+    taskCore.update(task.id, { status: 'paused' })
+    const stateOf = () => taskContext.buildTaskState({
+      sessionId: task.sessionId,
+      userText: '继续',
+      attribution: { kind: 'resume', taskId: task.id, continueIntent: true },
+    })
+    const state = stateOf()
+    check('★ 占位 ok 不等于成功：模型看到最近一步结果不明', state.includes('最近一步：run_shell 结果不明') && !state.includes('run_shell 成功'))
+    const originalUnfinished = taskCore.unfinished
+    try {
+      taskCore.unfinished = () => Array.from({ length: 20 }, (_, i) => ({
+        id: `other-${i}`, sessionId: 'another-session', title: '不能出现的其他会话',
+      }))
+      const older = stateOf()
+      check('显式恢复目标不被全局列表挤掉', older.includes('结果不明') && !older.includes('不能出现的其他会话'))
+    } finally {
+      taskCore.unfinished = originalUnfinished
+    }
+    taskCore.addStep(task.id, { tool: 'read_file', ok: true, summary: '只读核对' })
+    const withLaterStep = stateOf()
+    check('★ 未决命令不是最近一步也要提示先只读核对，不确定就问用户', withLaterStep.includes('最近一步：read_file 成功') && withLaterStep.includes('先用只读方式核对') && withLaterStep.includes('先问用户，不要重跑'))
+
     const report = diagnose.diagnose(taskCore.get(task.id))
     const text = typeof report === 'string' ? report : JSON.stringify(report)
     check('★ 诊断报告里写了一句', text.includes('结果不明'))
@@ -80,6 +103,7 @@ export function run() {
     taskIntent.endShell(task.id, 's_test_1', { ok: true, summary: 'ok' })
     const after = recovery.scan({}).find((row) => row.id === task.id)
     check('★ 落了结果之后提醒就没了', (after?.replay?.count ?? -1) === 0)
+    check('★ 落结果后不再提示模型查未决操作', !stateOf().includes('先用只读方式核对'))
   } finally {
     disposeTasks([task.id])
   }

@@ -8,6 +8,7 @@ import {
   rollbackBridgeReady,
   rollbackImpact,
   rollbackPreview,
+  type RollbackResult,
 } from '@/lib/checkpointRollbackApi'
 import { relativeTime } from '@/lib/utils'
 import { useAgentActive } from '@/hooks/useAgentActive'
@@ -105,7 +106,11 @@ export function CheckpointRollbackBar({ conversationId = '' }: { conversationId?
     setBusy(String(checkpointId))
     const preview = await rollbackPreview(current.id, checkpointId)
     setBusy('')
-    if (!preview.ok) {
+    if (preview.blocked) {
+      confirmConflict(preview, checkpointId, label)
+      return
+    }
+    if (!preview.ok && preview.failed.length === 0) {
       showToast('error', '撤不了', preview.error ?? '看日志里怎么说')
       return
     }
@@ -126,20 +131,45 @@ export function CheckpointRollbackBar({ conversationId = '' }: { conversationId?
     })
   }
 
-  /** 真撤：只有走到这儿才动盘 */
-  async function apply(checkpointId: number, label: string): Promise<void> {
+  function confirmConflict(result: RollbackResult, checkpointId: number, label: string) {
+    const conflicts = result.conflicts ?? []
+    if (conflicts.length === 0) {
+      showToast('error', '撤销被拦下', '没有取得冲突清单，未改动文件。')
+      return
+    }
+    askPermission({
+      kind: 'rollback-checkpoint',
+      title: `覆盖冲突并撤销「${label}」之后的改动？`,
+      description: '继续会覆盖或删除下面的文件当前内容。需要保留时，请先取消并备份。',
+      confirmText: '仍然撤销（覆盖）',
+      danger: true,
+      impact: [
+        ...conflicts.map(({ path, reason }) => `${path}：${reason}`),
+        ...(result.dryRun ? rollbackImpact(result) : []),
+      ],
+      onConfirm: () => {
+        void apply(checkpointId, label, true)
+      },
+    })
+  }
+
+  async function apply(checkpointId: number, label: string, force = false): Promise<void> {
     setBusy(String(checkpointId))
-    const result = await rollbackApply(current.id, checkpointId)
+    const result = await rollbackApply(current.id, checkpointId, force)
     setBusy('')
-    if (!result.ok) {
+    if (result.blocked) {
+      confirmConflict(result, checkpointId, label)
+      return
+    }
+    if (!result.ok && result.failed.length === 0) {
       showToast('error', '撤销失败', result.error ?? '看日志里怎么说')
       return
     }
     /* 记一笔：审查面板顶上要显示「这次回退动了什么」（不只是弹一下就没了） */
     noteRollback({ taskId: current.id, checkpointLabel: label, at: Date.now(), result })
     showToast(
-      result.failed.length > 0 ? 'warning' : 'success',
-      `已撤销「${label}」之后的改动`,
+      result.ok ? 'success' : 'warning',
+      result.ok ? `已撤销「${label}」之后的改动` : `未能完整撤销「${label}」之后的改动`,
       describeRollback(result, ''),
       {
         label: '看审查面板',
