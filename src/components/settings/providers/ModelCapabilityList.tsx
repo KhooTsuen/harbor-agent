@@ -1,4 +1,7 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
+import { probeProviderModel } from '@/lib/providerProbeApi'
+import type { ModelProbeMode } from '@/lib/schemas'
+import { probeScopeOf } from '@/stores/modelProbeCache'
 import { ChevronDown, ChevronRight, FlaskConical, Search } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Field } from '@/components/ui/Field'
@@ -76,7 +79,27 @@ export function ModelCapabilityList({ provider, testing, save }: ModelCapability
     (row) => row.model.toLowerCase().includes(keyword) && (filter === 'all' || isPending(row)),
   )
   const progress = testing?.progress
-  const canStart = testing?.canTest === true && !progress && models.length > 0
+  const deepRunning = useRef(false)
+  const [deepBusy, setDeepBusy] = useState(false)
+  const scope = probeScopeOf(provider)
+  const canStart = testing?.canTest === true && !progress && !deepBusy && models.length > 0
+  async function runDeep(model: string, mode: ModelProbeMode) {
+    if (!canStart || deepRunning.current) return
+    deepRunning.current = true
+    setDeepBusy(true)
+    try {
+      const result = await probeProviderModel(provider.id, model, mode)
+      const current = useConfigStore
+        .getState()
+        .config?.providers.find((item) => item.id === provider.id)
+      return current && probeScopeOf(current) === scope && current.models.includes(model)
+        ? result
+        : undefined
+    } finally {
+      deepRunning.current = false
+      setDeepBusy(false)
+    }
+  }
   const showFeedbackInRow = open && visible.some(({ model }) => model === feedback?.model)
 
   async function saveModel(model: string, patch: Partial<ModelCapabilities>): Promise<boolean> {
@@ -233,6 +256,10 @@ export function ModelCapabilityList({ provider, testing, save }: ModelCapability
                               disabled: !canStart,
                               costId,
                               retry: () => testing.start([row.model], 'all'),
+                              deep: window.workbench?.providerProbeModes
+                                ? (mode) => runDeep(row.model, mode)
+                                : undefined,
+                              scope,
                             }
                           : undefined
                       }

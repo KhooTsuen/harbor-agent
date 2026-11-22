@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BarChart3, ChevronDown, ChevronRight } from 'lucide-react'
 import type { TaskRecord } from '@/types/safety'
 import { controlTaskRun } from '@/stores/thread/turnControl'
+import { requestTaskChanges } from '@/lib/taskDeliveryNavigation'
 import { useConfigStore } from '@/stores/useConfigStore'
 import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -41,7 +42,6 @@ export function TaskConsole({ task, now }: { task: TaskRecord; now: number }) {
   const [inspector, setInspector] = useState(false)
   /* 调整预算（表单复用任务行那个 BudgetEditor —— 两处不能各写一份） */
   const [budgetOpen, setBudgetOpen] = useState(false)
-  const setActiveRightTab = useUIStore((s) => s.setActiveRightTab)
   const openBottomPanel = useUIStore((s) => s.openBottomPanel)
   const openSettings = useUIStore((s) => s.openSettings)
   const resumeTask = useThreadStore((s) => s.resumeTask)
@@ -114,7 +114,12 @@ export function TaskConsole({ task, now }: { task: TaskRecord; now: number }) {
             <Button variant="ghost" size="sm" onClick={() => setInspector((value) => !value)}>
               {inspector ? '收起详情' : '查看详情'}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setActiveRightTab('diff')}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!task.sessionId}
+              onClick={() => requestTaskChanges(task.id, task.sessionId)}
+            >
               查看 Diff
             </Button>
             <Button variant="ghost" size="sm" onClick={() => openBottomPanel('log')}>

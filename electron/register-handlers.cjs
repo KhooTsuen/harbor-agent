@@ -171,6 +171,7 @@ function registerHandlers(deps) {
   })
   require('./handlers/session.cjs').register({ ipcMain })
   require('./handlers/provider.cjs').register({ ipcMain })
+  require('./handlers/special-model.cjs').register({ ipcMain })
   /*
    * 浏览器扩展桥（Phase 2）。Edge 拉起的 native host 是**独立进程**，它把
    * 「读当前页」的结果经命名管道送回主进程，由这里包装并落进会话。

@@ -28,7 +28,7 @@ export function clearRuntimeSamples(catalog?: ProbeCatalog): ProbeCatalog | unde
   const models = new Map(catalog.models)
   for (const [model, item] of models) {
     if (!item.ollama_runtime_context) continue
-    const { ollama_runtime_context, ...declared } = item
+    const { ollama_runtime_context: _runtime, ...declared } = item
     if (Object.values(declared).some((value) => value !== undefined)) models.set(model, declared)
     else models.delete(model)
   }

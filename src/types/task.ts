@@ -175,7 +175,11 @@ export interface TaskBridge {
   taskRecovery: (options?: {
     workdir?: string
   }) => Promise<{ ok: boolean; items: TaskRecoveryItem[] }>
-  taskGet: (id: string) => Promise<{ ok: boolean; task: TaskRecord | null }>
+  taskGet: (id: string) => Promise<{
+    ok: boolean
+    task: TaskRecord | null
+    outcome?: import('./notify').TaskOutcome
+  }>
   /**
    * 最近的测试结论（开屏摘要 / 「航道畅通」彩蛋共用）。
    * 判据在内核（core/task-outcome.cjs 的 isTestCommand + 台账里的 exitOk），

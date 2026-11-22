@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ChevronDown, ChevronRight, History, Trash2 } from 'lucide-react'
+import { useId, useState, type Ref } from 'react'
+import { ChevronDown, ChevronRight, History, MessageSquare, Trash2 } from 'lucide-react'
 import type { AgentPhase } from '@/types'
 import type { TaskRecord, TaskRecoveryItem } from '@/types/safety'
 import { cn } from '@/lib/utils'
@@ -42,8 +42,10 @@ export function TaskRow({
   recovery,
   phases,
   now,
-  active,
+  open,
+  titleRef,
   busy,
+  onSelect,
   onOpen,
   onResume,
   onGiveUp,
@@ -54,15 +56,17 @@ export function TaskRow({
   recovery?: TaskRecoveryItem
   phases: AgentPhase[]
   now: number
-  active: boolean
+  open: boolean
+  titleRef?: Ref<HTMLButtonElement>
   busy: boolean
+  onSelect: () => void
   onOpen: () => void
   onResume: () => void
   onGiveUp: () => void
   /** 删掉这条任务的记录（在跑的不给删，别处会拦） */
   onDelete: () => void
 }) {
-  const [open, setOpen] = useState(false)
+  const detailsId = useId()
   /*
    * AG-035 诊断：按需拉。
    * 台账摊开是几百行，读成人话要花一点力气 —— 用户点了「诊断」才值当，
@@ -116,14 +120,16 @@ export function TaskRow({
   return (
     <div
       className={cn(
-        'rounded-sm border border-line-hairline bg-bg-raised/40',
-        active && 'bg-bg-raised',
+        'rounded-sm border',
+        open ? 'border-accent-border bg-bg-raised' : 'border-line-hairline bg-bg-raised/40',
       )}
-      style={active ? { borderColor: 'var(--accent-blue)' } : undefined}
     >
       <button
+        ref={titleRef}
         type="button"
-        onClick={onOpen}
+        onClick={onSelect}
+        aria-expanded={open}
+        aria-controls={open ? detailsId : undefined}
         aria-label={`任务：${task.title || task.goal || '未命名'}`}
         className="flex w-full items-start gap-1.5 px-2.5 py-2 text-left transition-colors duration-fast hover:bg-bg-hover"
       >
@@ -175,17 +181,17 @@ export function TaskRow({
             </span>
           ) : null}
         </span>
+        <span className="mt-0.5 shrink-0 text-fg-tertiary" aria-hidden="true">
+          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </span>
       </button>
 
-      <div className="flex items-center gap-1 px-2 pb-1.5">
-        <button
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-          aria-expanded={open}
-          className="flex items-center gap-1 rounded-sm px-1 py-0.5 text-2xs text-fg-tertiary transition-colors duration-fast hover:text-fg-secondary"
-        >
-          {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />} 详情
-        </button>
+      <div className="flex flex-wrap items-center gap-1 px-2 pb-1.5">
+        {task.sessionId ? (
+          <Button variant="ghost" size="sm" icon={<MessageSquare size={12} />} onClick={onOpen}>
+            定位到对话
+          </Button>
+        ) : null}
         <span className="flex-1" />
         {RESUMABLE.includes(task.status) ? (
           <Button
@@ -234,16 +240,18 @@ export function TaskRow({
       ) : null}
 
       {open ? (
-        <TaskRowDetails
-          task={task}
-          now={now}
-          phases={phases}
-          envChanged={envChanged}
-          diagnosis={diagnosis}
-          diagnosing={diagnosing}
-          onDiagnose={() => void runDiagnose()}
-          onCopy={() => void copyDiagnosis()}
-        />
+        <div id={detailsId}>
+          <TaskRowDetails
+            task={task}
+            now={now}
+            phases={phases}
+            envChanged={envChanged}
+            diagnosis={diagnosis}
+            diagnosing={diagnosing}
+            onDiagnose={() => void runDiagnose()}
+            onCopy={() => void copyDiagnosis()}
+          />
+        </div>
       ) : null}
     </div>
   )

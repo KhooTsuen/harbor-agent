@@ -5,6 +5,7 @@ import { relativeTime } from '@/lib/utils'
 import { DiffViewer, sumDiff } from '@/components/chat/DiffViewer'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { useAppStore } from '@/stores/useAppStore'
+import { TaskChangesPanel } from './TaskChangesPanel'
 
 /* ══════════════════════════════════════════════════════════════
    右栏「审查」面板的内容区
@@ -57,68 +58,70 @@ export function DiffPanel({ changed, active, diffError }: DiffPanelProps) {
   const hasBody = diffs.length > 0
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {hasBody ? (
-        <>
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-subtle px-3 py-2 text-2xs">
-            <span className="text-fg-secondary">最近一批 Harbor 改动</span>
-            {threadTitle ? (
-              <span className="min-w-0 truncate text-fg-tertiary" title={threadTitle}>
-                对话：{threadTitle}
+    <TaskChangesPanel>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {hasBody ? (
+          <>
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-subtle px-3 py-2 text-2xs">
+              <span className="text-fg-secondary">最近一批 Harbor 改动</span>
+              {threadTitle ? (
+                <span className="min-w-0 truncate text-fg-tertiary" title={threadTitle}>
+                  对话：{threadTitle}
+                </span>
+              ) : null}
+              {status ? <span className="text-fg-tertiary">状态：{status}</span> : null}
+              {at > 0 ? <span className="text-fg-tertiary">{relativeTime(at)}</span> : null}
+              <span className="text-fg-tertiary">{diffs.length} 个文件</span>
+              {active ? (
+                <span className="flex items-center gap-1 text-fg-tertiary">
+                  <span className="inline-block size-1.5 animate-pulse rounded-full bg-warning" />
+                  生成中…
+                </span>
+              ) : null}
+              <span className="ml-auto flex items-center gap-2 font-mono">
+                <span style={{ color: 'var(--diff-add)' }}>+{additions}</span>
+                <span style={{ color: 'var(--diff-remove)' }}>−{deletions}</span>
               </span>
-            ) : null}
-            {status ? <span className="text-fg-tertiary">状态：{status}</span> : null}
-            {at > 0 ? <span className="text-fg-tertiary">{relativeTime(at)}</span> : null}
-            <span className="text-fg-tertiary">{diffs.length} 个文件</span>
-            {active ? (
-              <span className="flex items-center gap-1 text-fg-tertiary">
-                <span className="inline-block size-1.5 animate-pulse rounded-full bg-warning" />
-                生成中…
-              </span>
-            ) : null}
-            <span className="ml-auto flex items-center gap-2 font-mono">
-              <span style={{ color: 'var(--diff-add)' }}>+{additions}</span>
-              <span style={{ color: 'var(--diff-remove)' }}>−{deletions}</span>
-            </span>
-          </div>
-          <p className="shrink-0 border-b border-line-subtle px-3 py-1 text-2xs text-fg-tertiary">
-            这里列的是这条对话最近一批被改动的文件（拿改动前快照和磁盘现在比出来的，不是 Git
-            的未提交状态）；Agent 的正式产出（artifact）在「成果」标签。
-          </p>
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {skipped.length > 0 ? <SkippedNote items={skipped} /> : null}
-            {diffError ? (
-              <p className="mb-2 text-2xs" style={{ color: colorOf('failed') }}>
-                读取改动失败：{diffError}
-              </p>
-            ) : null}
-            <DiffViewer files={diffs} />
-          </div>
-        </>
-      ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4">
-          {/*
+            </div>
+            <p className="shrink-0 border-b border-line-subtle px-3 py-1 text-2xs text-fg-tertiary">
+              这里列的是这条对话最近一批被改动的文件（拿改动前快照和磁盘现在比出来的，不是 Git
+              的未提交状态）；Agent 的正式产出（artifact）在「成果」标签。
+            </p>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              {skipped.length > 0 ? <SkippedNote items={skipped} /> : null}
+              {diffError ? (
+                <p className="mb-2 text-2xs" style={{ color: colorOf('failed') }}>
+                  读取改动失败：{diffError}
+                </p>
+              ) : null}
+              <DiffViewer files={diffs} />
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4">
+            {/*
             没有文件**不等于**没事:跳过项和读取失败要单独说出来，
             否则用户看到的就是一句「没有改动」，而真实情况可能是「全被跳过」。
           */}
-          {skipped.length > 0 || diffError ? (
-            <div className="w-full max-w-md text-2xs">
-              {diffError ? (
-                <p className="mb-1" style={{ color: colorOf('failed') }}>
-                  读取这条对话的改动失败：{diffError}
-                </p>
-              ) : null}
-              {skipped.length > 0 ? <SkippedNote items={skipped} /> : null}
-            </div>
-          ) : null}
-          <EmptyState
-            icon={<GitCompareArrows size={28} />}
-            title={skipped.length > 0 || diffError ? '这批改动没有可显示的文件' : '还没有改动'}
-            description="让 Agent 改点东西，这里会列出它刚改过的文件。Agent 的正式产出（artifact）在「成果」标签。"
-          />
-        </div>
-      )}
-    </div>
+            {skipped.length > 0 || diffError ? (
+              <div className="w-full max-w-md text-2xs">
+                {diffError ? (
+                  <p className="mb-1" style={{ color: colorOf('failed') }}>
+                    读取这条对话的改动失败：{diffError}
+                  </p>
+                ) : null}
+                {skipped.length > 0 ? <SkippedNote items={skipped} /> : null}
+              </div>
+            ) : null}
+            <EmptyState
+              icon={<GitCompareArrows size={28} />}
+              title={skipped.length > 0 || diffError ? '这批改动没有可显示的文件' : '还没有改动'}
+              description="让 Agent 改点东西，这里会列出它刚改过的文件。Agent 的正式产出（artifact）在「成果」标签。"
+            />
+          </div>
+        )}
+      </div>
+    </TaskChangesPanel>
   )
 }
 

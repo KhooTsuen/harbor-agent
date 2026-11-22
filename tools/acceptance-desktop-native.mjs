@@ -45,8 +45,7 @@ function geminiInput(req, body, phase, call) {
   const hasImage = input.some(({ role, parts }) => role === 'user' && parts.some(({ inlineData }) =>
     inlineData?.mimeType === 'image/png' && isPastedPng(inlineData.data)))
   if (!summary && phase === 1 && call === 1) assert.ok(hasImage, 'Gemini 缺少剪贴板 PNG')
-  if (phase === 2) assert.ok(!JSON.stringify(input).includes(signatureFor('first')), '重启后仍携带 Gemini 签名')
-  const expected = summary ? undefined : expectedReturn(phase, call)
+  const expected = summary ? undefined : phase === 2 && call === 1 ? 'first' : expectedReturn(phase, call)
   if (expected) {
     const { name, args, output } = steps[expected]
     const id = idFor(expected)

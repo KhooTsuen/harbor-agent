@@ -293,7 +293,7 @@ describe('模型实测与声明的本地缓存', () => {
     )
     saveModelProbeCache(cache, providers)
     const restored = loadModelProbeCache()
-    expect([...restored.keys()]).toEqual(providers.slice(1).reverse().map(({ id }) => id))
+    expect([...restored.keys()]).toEqual(Array.from({ length: 24 }, (_, i) => `p${24 - i}`))
     const latest = [...(restored.get('p24')?.entries.keys() ?? [])]
     expect(latest).toEqual(Array.from({ length: 256 }, (_, index) => `m${259 - index}`))
   })

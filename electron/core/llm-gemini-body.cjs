@@ -61,7 +61,8 @@ function toolTurn(message, parts, replies, options) {
   const replyById = new Map(replies.map((reply) => [reply.tool_call_id, reply]))
   const matched = calls.filter(({ id, name, args, type }) => typeof id === 'string' && id &&
     type === 'function' && isFunctionName(name) && isObject(args) && callCounts.get(id) === 1 && replyCounts.get(id) === 1)
-  const replay = matched.length === calls.length ? geminiReplay(message, options, matched) : undefined
+  const replay = matched.length === calls.length && replies.length === calls.length
+    ? geminiReplay(message, options, matched) : undefined
   const nativeCalls = replay?.filter((part) => part.functionCall).map((part) => part.functionCall)
   const matchedIds = new Set(matched.map((call) => call.id))
   const modelParts = replay ?? parts.concat(calls.map(({ id, name, args, rawArgs }) => matchedIds.has(id)

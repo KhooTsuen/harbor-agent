@@ -218,7 +218,7 @@ describe('PlanCard 动态行 / 接线守卫（防「写好了没人调」）', (
 
   it('★ TaskRowDetails 把 execSummary(task) 传给了 PlanCard（不是只传 versions）', () => {
     expect(readSrc('components/chat/TaskRowDetails.tsx')).toContain(
-      '<PlanCard versions={task.planVersions ?? []} exec={execSummary(task)} />',
+      '<PlanCard versions={versions} exec={execSummary(task)} />',
     )
   })
 

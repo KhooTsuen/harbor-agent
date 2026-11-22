@@ -186,16 +186,6 @@ describe('AG-028 / 接线守卫', () => {
     expect(src).toContain("activeRightTab === 'tasks' ? <TaskCenter />")
   })
 
-  it('任务中心点击任务会切回对应线程', () => {
-    const src = readFileSync(join(SRC, 'components/chat/TaskCenter.tsx'), 'utf8')
-    const navigation = readFileSync(
-      join(SRC, 'components/chat/useTaskConversationNavigation.ts'),
-      'utf8',
-    )
-    expect(src).toContain('onOpen={() => openTaskConversation(task)}')
-    expect(navigation).toContain('app.setActiveThread(task.sessionId)')
-  })
-
   it('★ 任务只在一处显示（AG-030：状态页那份列表已删掉）', () => {
     expect(existsSync(join(SRC, 'components/chat/TaskList.tsx'))).toBe(false)
     const center = readFileSync(join(SRC, 'components/chat/TaskCenter.tsx'), 'utf8')

@@ -67,7 +67,7 @@ export function subscribeTaskEnd(callback: (payload: TaskEndPayload) => void): (
  *     （收尾第一步：窗口不在前台时，Agent 在读/点/打字原来一点声响都没有）
  */
 export function subscribeNotificationClick(
-  callback: (payload: { id: string; kind?: string }) => void,
+  callback: (payload: { id: string; kind?: string; taskId?: string }) => void,
 ): () => void {
   if (!bridge?.onNotificationClick) return () => {}
   return bridge.onNotificationClick(callback)

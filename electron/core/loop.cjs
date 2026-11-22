@@ -42,7 +42,6 @@ async function runLoop(options) {
     options,
     emit,
   })
-  /* AG-035：记下是哪只模型在干这个活（诊断报告要写它） */
   if (options.taskId) taskCore.recordModel(options.taskId, useModel)
 
   const { messages, promptVersion, estimates } = buildPromptContext({
@@ -55,7 +54,7 @@ async function runLoop(options) {
     model: useModel,
     provider: useProvider,
   })
-  /* ②-1：提示词版本也记进台账（和模型一样，是「为什么这次不一样」的线索） */
+  const nativeReplay = require('./loop-native-replay.cjs').createTaskReplay(options, messages)
   if (options.taskId) taskCore.recordPromptVersion(options.taskId, promptVersion)
 
   const ctx = buildToolContext({
@@ -156,7 +155,7 @@ async function runLoop(options) {
       config,
       provider: useProvider,
       model: useModel,
-      messages,
+      messages, nativeReplay,
       tools: tools.toApiSchema(),
       /* ②-2：温度可以在这条对话上单独设（任务类型预设），没设就用全局的 */
       temperature: taskPresets.temperatureOf(threadSettings, config),
@@ -256,7 +255,7 @@ async function runLoop(options) {
     /* AG-010：读流结束到开始执行工具之间也要查中断（真机：停止后 2.7 秒仍发起新工具） */
     if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
 
-    /* ── 有工具调用：把 assistant 这条带 tool_calls 的消息存进历史 ── */
+    const assistantIndex = messages.length
     life.mark('executing', traceKey(options))
     messages.push(require('./llm-native-protocol.cjs').bindNativeMessage(result, {
       role: 'assistant',
@@ -281,7 +280,7 @@ async function runLoop(options) {
       emit,
       turn,
     })
-    /* CE-015：上一批工具返回主要是英文 → 下一轮补一句「保持中文思考」（英文工具结果流里只提醒一次） */
+    nativeReplay?.commit(messages, assistantIndex, signal.aborted)
     const drift = languageDrift.decide(toolRuns, driftSeen)
     driftSeen = drift.seen
     if (drift.text) messages.push({ role: 'user', content: drift.text })

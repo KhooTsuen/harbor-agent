@@ -32,7 +32,7 @@ import type { WorkspaceBridge } from './workspace'
 import type { BrowserBridge } from './browser'
 import type { ExtBridge } from './ext'
 import type { IoBridge } from './backend-io'
-import type { ModelProbeResult } from '@/lib/schemas'
+import type { ModelProbeMode, ModelProbeResult } from '@/lib/schemas'
 import type { ProviderModelListResult } from '@/lib/providerModelMetadata'
 export type { ProviderModelMetadata } from '@/lib/providerModelMetadata'
 export * from './models'
@@ -69,6 +69,12 @@ export interface WorkbenchBridge
   patchConfig: (partial: Record<string, unknown>) => Promise<{ ok: boolean; config: AppConfig }>
   resetConfig: () => Promise<{ ok: boolean; config: AppConfig }>
   pingProvider: (providerId?: string) => Promise<ProviderConnectionResult>
+  getSpecialModelOperations?: (
+    providerId: string,
+  ) => Promise<import('./specialModel').SpecialModelOperation[]>
+  runSpecialModel?: (
+    payload: import('./specialModel').SpecialModelRequest,
+  ) => Promise<import('./specialModel').SpecialModelResult>
   listModels: (providerId?: string) => Promise<ProviderModelListResult>
   /*
    * 账户余额（DeepSeek 专有）。**只由用户点击触发** —— 主进程不缓存、不轮询。
@@ -76,7 +82,12 @@ export interface WorkbenchBridge
    */
   providerBalance: (providerId?: string) => Promise<BalanceResult>
   /* 能力探测：**实测**一个模型会什么（只回实测；声明在 config.capabilities，界面两边并排看） */
-  probeProvider?: (providerId: string, model: string) => Promise<ModelProbeResult>
+  providerProbeModes?: true
+  probeProvider?: (
+    providerId: string,
+    model: string,
+    mode?: ModelProbeMode,
+  ) => Promise<ModelProbeResult>
   getWorkdir: () => Promise<string>
   pickWorkdir: () => Promise<{ ok: boolean; workdir?: string; canceled?: boolean }>
   chooseFolder: () => Promise<{ ok: boolean; dir?: string; canceled?: boolean }>

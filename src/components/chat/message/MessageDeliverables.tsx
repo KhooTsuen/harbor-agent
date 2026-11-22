@@ -6,20 +6,37 @@ import { ArrivalImage } from './ArrivalImage'
 import { ArtifactCard } from './ArtifactCard'
 import { FlowDisclosure } from './FlowDisclosure'
 import { useAnswerMotion } from './AnswerSurface'
+import { TaskDeliveryCard } from './TaskDeliveryCard'
 
-export function MessageDeliverables({ message }: { message: Message }) {
+export function MessageDeliverables({ message, taskId }: { message: Message; taskId?: string }) {
   const live = useAnswerMotion()
+  const images = message.images?.map((src) => (
+    <ArrivalImage
+      key={src}
+      src={src}
+      alt="生成的图片"
+      className="max-w-full rounded-base border border-line-hairline"
+    />
+  ))
+  const hasDelivery = Boolean(taskId || message.artifacts?.length || images?.length)
+  const artifacts = message.artifacts?.map((artifact) => (
+    <ArtifactCard
+      key={`${message.execId}:${artifact.id}:${artifact.path}`}
+      artifact={artifact}
+      message={message}
+    />
+  ))
   return (
     <>
-      {message.artifacts?.length ? (
+      {hasDelivery && message.status !== 'streaming' ? (
+        <TaskDeliveryCard messageId={message.id} sessionId={message.threadId} taskId={taskId}>
+          {artifacts}
+          {images}
+        </TaskDeliveryCard>
+      ) : hasDelivery ? (
         <div className="mt-2 flex flex-col gap-1">
-          {message.artifacts.map((artifact) => (
-            <ArtifactCard
-              key={`${message.execId}:${artifact.id}:${artifact.path}`}
-              artifact={artifact}
-              message={message}
-            />
-          ))}
+          {artifacts}
+          {images}
         </div>
       ) : null}
       {message.citations?.length ? (
@@ -76,14 +93,6 @@ export function MessageDeliverables({ message }: { message: Message }) {
           </ol>
         </FlowDisclosure>
       ) : null}
-      {message.images?.map((src) => (
-        <ArrivalImage
-          key={src}
-          src={src}
-          alt="生成的图片"
-          className="mt-2 max-w-full rounded-base border border-line-hairline"
-        />
-      ))}
     </>
   )
 }

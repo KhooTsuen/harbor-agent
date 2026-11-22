@@ -4,7 +4,6 @@
  */
 
 const llm = require('./llm.cjs')
-/* ★ M-Codex：第二种后端种类（本机 ChatGPT Codex CLI）—— 与 llm 同形，见设计 §3 */
 const codexCli = require('./codex-cli.cjs')
 const kinds = require('./provider-kinds.cjs')
 const log = require('./log.cjs')
@@ -95,6 +94,7 @@ async function callModelInner(options, emit) {
   let lastError = null
   /* AG-016：上下文超限只自动压一次（压完还超说明不是「历史长」而是「单条长」） */
   let compacted = false
+  let replayRetry = 0
 
   for (let index = 0; index < candidates.length; index += 1) {
     const target = candidates[index]
@@ -112,29 +112,27 @@ async function callModelInner(options, emit) {
       if (signal?.aborted) throw new DOMException('aborted', 'AbortError')
       options.onAttemptStart?.()
 
+      let restored = false
       try {
-        /* ★ 按**后端种类**分流 —— 全项目只有这一处（设计 §3）：codex-cli → CLI 适配器，
-           其余 → HTTP/SSE。两者 `chatStream` 同形契约，所以循环/工具/审批/预算/恢复都不感知 */
         const engine = kinds.isCodexCli(target) ? codexCli : llm
-        const result = await engine.chatStream({
+        const request = {
           ...options,
           messages: preparedMessages,
           label: `对话 ${log.shortId(options.traceId || options.taskId)}`,
-          /* 主对话是最大的一类消耗；按 purpose 分类，不靠 label 文本猜。
-             允许调用方改（总结传 'summary'）—— 写死的话「干活」和「汇报」就分不开 */
           purpose: options.purpose ?? 'chat',
-          retryIndex: attempt,
-          /* ★ 别让 llm 再记一遍（这一层已经记了，见下方 logAttempt） */
+          retryIndex: attempt + replayRetry,
           accounted: true,
-          /* provider 整个传下去：extraBody / omitParams / streamUsage 都是供应商级的
-             （见 llm-body.cjs）。漏传 = 配置改了没反应，而且不报错。 */
           provider: target,
           baseUrl: target.baseUrl,
           apiKey: configCore.providerKey(target),
           chatPath: target.chatPath,
-          /* ★ 降级只换供应商、不换模型（候选上面已筛过「它提供这个模型」） */
           model,
-        })
+        }
+        if (engine === llm && options.nativeReplay) {
+          request.messages = options.nativeReplay.apply(preparedMessages, request)
+          restored = request.messages !== preparedMessages
+        }
+        const result = await engine.chatStream(request)
         /* 上游报「因长度停」→ 告诉用户，别静默截断（事故见 07-llm-body 组注释） */
         if (result.finishReason === 'length') {
           const why = '内容没写完。让它「接着写」，或让它把长内容写进文件。'
@@ -155,7 +153,7 @@ async function callModelInner(options, emit) {
         logAttempt(target, options, model, {
           outcome: 'ok',
           usageCountedByCaller: typeof options.onUsage === 'function' && options.usageCountedByCaller !== false,
-          retryIndex: attempt,
+          retryIndex: attempt + replayRetry,
           usage: result.usage ?? null,
           ttftMs: result.ttftMs ?? null,
           latencyMs: result.latencyMs ?? null,
@@ -172,17 +170,22 @@ async function callModelInner(options, emit) {
          */
         logAttempt(target, options, model, {
           outcome: info.kind === 'aborted' ? 'aborted' : 'failed',
-          retryIndex: attempt,
+          retryIndex: attempt + replayRetry,
           usage: error?.usage ?? null,
           reason: info.message,
         })
-        /* aborted 是用户点的停，不算故障 → 不记（理由见 error-observer.cjs 顶部） */
         if (info.kind !== 'aborted') {
           const { kind, needsUser, retryable, hint } = info
           observer.record(error, { source: 'model', location: target.id, kind, needsUser, retryable, hint })
         }
 
         if (info.kind === 'aborted') throw error
+        if (restored && (error?.status === 400 || error?.status === 422)) {
+          options.nativeReplay.rejected()
+          replayRetry += 1
+          attempt -= 1
+          continue
+        }
         if (info.kind === 'context_overflow') {
           emit?.({ type: 'context_overflow', hint: info.hint })
           /* AG-016：自动压缩一次再重试（ContextOverflow → Compact）。只压一次 ——

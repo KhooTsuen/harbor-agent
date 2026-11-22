@@ -255,7 +255,10 @@ const api = {
   extStatus: () => call('ext:status'),
   extInstall: () => call('ext:install'),
   logAction: (entry) => report(entry),
-  probeProvider: (providerId, model) => call('provider:probe', { providerId, model }),
+  providerProbeModes: true,
+  probeProvider: (providerId, model, mode) => call('provider:probe', { providerId, model, ...(mode === undefined ? {} : { mode }) }),
+  runSpecialModel: (payload) => call('provider:specialModel', payload),
+  getSpecialModelOperations: (providerId) => call('provider:specialModelOperations', providerId),
   logError: (entry) => {
     try {
       ipcRenderer.send('log:error', entry)

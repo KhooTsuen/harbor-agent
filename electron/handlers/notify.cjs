@@ -51,12 +51,12 @@ function createTaskNotifier({ Notification, app, showWindow, getMainWindow }) {
   /**
    * 弹一条系统通知（点它：叫回窗口 + 告诉渲染层跳到那条任务）
    *
-   * @param {{ id?: string, title?: string, body?: string, kind?: string }} input
+   * @param {{ id?: string, title?: string, body?: string, kind?: string, taskId?: string }} input
    *   `kind` 会跟着点击事件回渲染层 —— 空的 = 任务结束（默认，跳任务中心）；
    *   `confirm` = 「需要你确认」（跳那条对话 + 聚焦卡片）；
    *   `browse` = 「Agent 在动网页」（跳那条对话 + 右栏落到浏览器标签）
    */
-  function notify({ id = '', title, body = '', kind = '' }) {
+  function notify({ id = '', title, body = '', kind = '', taskId = '' }) {
     /*
      * ★ 系统通知是**唯一会离开本应用**的出口：它留进 Windows 通知历史、
      *   屏幕共享 / 录屏 / 投屏时别人直接看得到。而两处内容源都是未脱敏的原文
@@ -79,6 +79,7 @@ function createTaskNotifier({ Notification, app, showWindow, getMainWindow }) {
           getMainWindow()?.webContents?.send('app:notificationClick', {
             id: String(id),
             kind: String(kind),
+            ...(taskId ? { taskId: String(taskId) } : {}),
           })
         } catch (error) {
           log.warn(`通知点击处理失败：${error instanceof Error ? error.message : error}`)
@@ -166,10 +167,10 @@ function createTaskNotifier({ Notification, app, showWindow, getMainWindow }) {
    * 任务状态不是「完成/失败」就什么都不做 —— 用户自己按的停止、
    * 或者预算用尽被标成 paused，都不该弹「任务完成」。
    */
-  async function onRunEnd({ sessionId = '' } = {}) {
+  async function onRunEnd({ sessionId = '', taskId = '' } = {}) {
     try {
-      /* task:list 按 updatedAt 倒序 —— 第一条就是这条对话最近的活儿 */
-      const task = taskCore.list({ sessionId, limit: 1 })[0]
+      const task = taskId ? taskCore.get(taskId) : taskCore.list({ sessionId, limit: 1 })[0]
+      if (taskId && task?.sessionId !== sessionId) return
       const notice = taskNotify.endNotice(task?.status, task)
       if (!notice) return
 
@@ -180,7 +181,7 @@ function createTaskNotifier({ Notification, app, showWindow, getMainWindow }) {
        * isFocused() 是 false —— 而「最小化」正是最常用的那个场景，
        * 漏了它就会出现「明明最小化了却不弹通知」（用户实测提过）。
        */
-      if (isBackground(win)) notify({ id: sessionId, title: notice.title, body: notice.description })
+      if (isBackground(win)) notify({ id: sessionId, taskId: task.id, title: notice.title, body: notice.description })
       /*
        * AG-033/034：把「这一轮到底干了什么」带上 —— 渲染层据此决定给哪些
        * 「下一步」（改了文件才有 diff / 测试 / 提交；测试跑过就不必再劝它跑）。

@@ -52,12 +52,15 @@ function currentOf(file) {
 function diffOf(id) {
   const meta = changeset.readMeta(String(id ?? ''))
   if (!meta) return { ok: false, error: '事务不存在' }
+  return renderDiff(meta, (meta.files ?? []).map((item) => ({ meta, item })))
+}
 
+function renderDiff(meta, entries) {
   const files = []
   const skipped = []
 
-  for (const item of (meta.files ?? []).slice(0, MAX_FILES)) {
-    const before = item.existed ? snapshotOf(meta, item) : ''
+  for (const { meta: source, item } of entries.slice(0, MAX_FILES)) {
+    const before = item.existed ? snapshotOf(source, item) : ''
     if (item.existed && before === null) {
       skipped.push(`${item.path}（快照读不到）`)
       continue
@@ -77,8 +80,8 @@ function diffOf(id) {
     files.push(diff)
   }
 
-  if ((meta.files ?? []).length > MAX_FILES) {
-    skipped.push(`另外 ${(meta.files ?? []).length - MAX_FILES} 个文件没显示（一次改太多）`)
+  if (entries.length > MAX_FILES) {
+    skipped.push(`另外 ${entries.length - MAX_FILES} 个文件没显示（一次改太多）`)
   }
 
   const additions = files.reduce((sum, file) => sum + file.additions, 0)
@@ -133,4 +136,27 @@ function latest({ sessionId = '', limit = 20 } = {}) {
   }
 }
 
-module.exports = { diffOf, latest, MAX_FILES }
+function forTask(task, sessionId) {
+  if (!task?.id || !sessionId || task.sessionId !== sessionId) {
+    return { ok: false, error: '没有找到该任务的改动集' }
+  }
+  const limit = 51
+  const batches = changeset.list({ taskId: task.id, sessionId, limit })
+    .filter(({ id }) => typeof id === 'string' && /^cs_[a-z0-9_]+$/i.test(id))
+    .map(({ id }) => changeset.readMeta(id))
+    .filter((meta) => meta?.taskId === task.id && meta.sessionId === sessionId)
+    .sort((a, b) => a.startedAt - b.startedAt)
+  if (!batches.length) return { ok: false, error: '该任务的改动集暂不可用' }
+  const entries = new Map()
+  for (const meta of batches) {
+    if (meta.status === 'rolled-back') continue
+    for (const item of meta.files ?? []) {
+      if (!entries.has(item.path)) entries.set(item.path, { meta, item })
+    }
+  }
+  const result = renderDiff(batches.at(-1), [...entries.values()])
+  if (batches.length === limit) result.skipped.push('更早的改动批次未纳入此次对比')
+  return result
+}
+
+module.exports = { diffOf, forTask, latest, MAX_FILES }

@@ -1,8 +1,9 @@
 /* 实测结果只用于提示；只把独立的合成请求交给对话请求构造器。 */
 const http = require('./http.cjs')
-const { onAbort } = require('./abort.cjs')
+const { createDeadline, cancelBody, post, CANCELLED, MAX_DEEP_RESPONSE_BYTES } = require('./model-probe-transport.cjs')
 const { buildChatBody, buildUrl } = require('./llm-body.cjs')
-const { nativeStreamFor } = require('./llm-native-protocol.cjs')
+const { nativeStreamFor, bindNativeMessage } = require('./llm-native-protocol.cjs')
+const { PROBE_MODES, explicitUpstreamMax, probeToolRoundtrip, probeLimit } = require('./model-probe-deep.cjs')
 const {
   TOOL_NAME,
   TOOL_TEXT,
@@ -22,7 +23,7 @@ const TEXT_TIMEOUT_MS = 15_000
 const VISION_TIMEOUT_MS = 30_000
 const MAX_TEXT_TOKENS = 64
 const MAX_VISION_TOKENS = 256
-const MAX_RESPONSE_BYTES = 96 * 1024
+const DEEP_REQUEST_TIMEOUT_MS = 30_000
 const PROBE_TOOL = {
   type: 'function',
   function: {
@@ -37,7 +38,6 @@ const PROBE_TOOL = {
   },
 }
 const DIMENSION_NAMES = { connection: '连接', tool_call: '工具调用', vision: '图片输入' }
-const CANCELLED = '已取消模型探测'
 const LENGTH_FINISH = '上游达到输出长度上限，响应被截断，无法确认能力'
 
 function matchesVisionAnswer(content, expected) {
@@ -46,117 +46,11 @@ function matchesVisionAnswer(content, expected) {
   return answer === expected || (/^[RGBYK](?: +[RGBYK])+$/.test(answer) && answer.replace(/ /g, '') === expected)
 }
 
-function createDeadline(signal, timeoutMs) {
-  const controller = new AbortController()
-  const off = onAbort(signal, () => controller.abort(CANCELLED))
-  const timer = setTimeout(() => controller.abort(`请求超时（本项上限 ${timeoutMs / 1000} 秒）`), timeoutMs)
-  return {
-    signal: controller.signal,
-    close() {
-      clearTimeout(timer)
-      off()
-    },
-  }
-}
-
-function cancelBody(body) {
-  // 撤流只尽力而为，也兼容不响应 cancel 的注入实现。
-  try {
-    void Promise.resolve(body?.cancel?.()).catch(() => {})
-  } catch {
-    /* 对方已关流。 */
-  }
-}
-
-/** 切在 SSE 终帧并主动撤流，字节上限仍交给共用的限长读取器。 */
-function withEndFrame(response, onReader) {
-  if (!response.body?.getReader) return response // 也接受只提供 text() 的旧假响应
-  const reader = response.body.getReader()
-  onReader(reader)
-  const decoder = new TextDecoder()
-  let tail = ''
-  const body = new globalThis.ReadableStream({
-    async pull(controller) {
-      const { done, value } = await reader.read()
-      if (done) {
-        controller.close()
-        return
-      }
-      // 超大的单块只传上限加一字节，共用读取器仍能标记截断。
-      const chunk = value.subarray(0, MAX_RESPONSE_BYTES + 1)
-      controller.enqueue(chunk)
-      const lines = decoder.decode(chunk, { stream: true }).split(/[\r\n]/)
-      lines[0] = tail + lines[0]
-      tail = lines.pop() ?? ''
-      // 只保留可能是终帧的行前缀。过长的行用占位字符标记，避免反复扫描正文。
-      if (tail.length > 64) tail = '…'
-      if (lines.some((line) => /^data:\s*\[DONE\]$/.test(line.trim()))) {
-        controller.close()
-        cancelBody(reader)
-      }
-    },
-    cancel() {
-      cancelBody(reader)
-    },
-  }, { highWaterMark: 0 })
-  return new globalThis.Response(body, { headers: response.headers })
-}
-
-async function post(fetchImpl, url, headers, body, signal) {
-  const abortedResult = () => ({ note: signal.reason, stop: false, rejected: null })
-  if (signal.aborted) return abortedResult()
-  /** @type {{ response?: Response, reader?: ReadableStreamDefaultReader<Uint8Array> }} */
-  const state = {}
-  const read = async () => {
-    const response = await fetchImpl(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-      redirect: 'manual',
-    })
-    state.response = response
-    if (signal.aborted) {
-      cancelBody(response.body)
-      return abortedResult()
-    }
-    // 已知故障只靠状态码就能解释，省去等待错误体，也不把错误文本当作反证。
-    if (![400, 415, 422].includes(response.status) && !response.ok) return failureOf(response.status, null)
-    const input = withEndFrame(response, (reader) => { state.reader = reader })
-    const { text, bytes, truncated } = await http.readTextLimited(input, { maxBytes: MAX_RESPONSE_BYTES, signal })
-    if (truncated || bytes > MAX_RESPONSE_BYTES) {
-      return { note: '探测响应超过读取上限，无法确认能力', stop: false, rejected: null }
-    }
-    return { status: response.status, ok: response.ok, text }
-  }
-
-  // 本项期限覆盖发请求和读响应体，底层无视 signal 时也能按期返回。
-  let off = () => {}
-  const aborted = new Promise((resolve) => {
-    off = onAbort(signal, () => resolve(abortedResult()))
-  })
-  try {
-    return await Promise.race([read(), aborted])
-  } catch (error) {
-    if (signal.aborted) return abortedResult()
-    if (!state.response) {
-      const code = String(error?.cause?.code ?? error?.code ?? '')
-      const timedOut = error?.name === 'TimeoutError' || /timeout|timedout/i.test(code)
-      return { note: timedOut ? '上游连接超时' : '网络请求失败，请检查接口地址和网络连接', stop: false, rejected: null }
-    }
-    if (!state.response.ok) return failureOf(state.response.status, null)
-    return { note: '无法读取上游响应，可能是响应体过大或连接中断', stop: false, rejected: null }
-  } finally {
-    off()
-    cancelBody(state.reader ?? state.response?.body)
-  }
-}
-
 /**
- * @param {{ provider: object, model: string, apiKey: string, fetchImpl?: Function, signal?: AbortSignal }} input
+ * @param {{ provider: object, model: string, apiKey: string, fetchImpl?: Function, signal?: AbortSignal, mode?: string }} input
  * `results` 的 null 表示证据不足。`listed` 由列表入口负责，单模型探测不重复请求。
  */
-async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
+async function probeModel({ provider, model, apiKey, fetchImpl, signal, mode }) {
   const name = String(model ?? '')
   const url = buildUrl(provider?.baseUrl ?? '', provider?.chatPath)
   const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
@@ -178,15 +72,49 @@ async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
     Array.isArray(provider?.omitParams) && provider.omitParams.includes('stream_options')
   )
   const nativeStream = nativeStreamFor(provider?.chatPath)
-  async function measureNative(dimension, content, tools) {
-    const isVision = dimension === 'vision'
-    const timeoutMs = isVision ? VISION_TIMEOUT_MS : TEXT_TIMEOUT_MS
+  const deep = PROBE_MODES.includes(mode)
+  async function measureNative(dimension, messages, tools, maxTokens) {
+    const timeoutMs = deep ? DEEP_REQUEST_TIMEOUT_MS : dimension === 'vision' ? VISION_TIMEOUT_MS : TEXT_TIMEOUT_MS
+    /** @type {{ limit?: ReturnType<typeof explicitUpstreamMax> }} */
+    const upstream = {}
+    const boundedFetch = async (nativeUrl, init) => {
+      const response = await (fetchImpl ?? http.fetchStream)(nativeUrl, init)
+      if (init.signal.aborted) {
+        cancelBody(response.body)
+        return response
+      }
+      if (!response.ok) {
+        if ([400, 413, 422].includes(response.status)) {
+          const { text, truncated } = await http.readTextLimited(response, { maxBytes: 16 * 1024, signal: init.signal })
+          if (!truncated) upstream.limit = explicitUpstreamMax(mode, response.status, readEvidence(text).frames[0])
+        }
+        cancelBody(response.body)
+        return new globalThis.Response(null, { status: response.status })
+      }
+      if (!response.body) return response
+      const reader = response.body.getReader()
+      let bytes = 0
+      const body = new globalThis.ReadableStream({
+        async pull(controller) {
+          const { done, value } = await reader.read()
+          if (done) return controller.close()
+          bytes += value.byteLength
+          if (bytes > MAX_DEEP_RESPONSE_BYTES) {
+            cancelBody(reader)
+            controller.error(new Error('探测响应超过读取上限'))
+          } else controller.enqueue(value)
+        },
+        cancel() { cancelBody(reader) },
+      }, { highWaterMark: 0 })
+      return new globalThis.Response(body, { status: response.status, headers: response.headers })
+    }
     const deadline = createDeadline(signal, timeoutMs)
     try {
       const result = await nativeStream({
-        baseUrl: provider.baseUrl, chatPath: provider.chatPath, apiKey, model: name, fetchImpl,
-        messages: [{ role: 'user', content }], tools, signal: deadline.signal,
-        idleTimeoutMs: timeoutMs, maxTokens: isVision ? MAX_VISION_TOKENS : MAX_TEXT_TOKENS,
+        baseUrl: provider.baseUrl, chatPath: provider.chatPath, apiKey, model: name,
+        fetchImpl: deep ? boundedFetch : fetchImpl,
+        messages, tools, signal: deadline.signal,
+        idleTimeoutMs: timeoutMs, maxTokens,
         reasoningEffort: LOW_EFFORT_MODELS.has(name) ? 'low' : undefined,
       }, () => {})
       if (!result.sawDone) return { note: '原生接口响应缺少结束事件', stop: false, rejected: null }
@@ -196,25 +124,32 @@ async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
       return { streaming: true, frames: [{ usage: result.usage, choices: [{
         finish_reason: result.finishReason,
         delta: { content: result.content, reasoning: result.reasoning, tool_calls: toolCalls },
-      }] }] }
+      }] }], ...(deep ? { native: result } : {}) }
     } catch (error) {
       if (signal?.aborted) return { note: CANCELLED, stop: true, rejected: null }
       if (deadline.signal.aborted) return { note: deadline.signal.reason, stop: false, rejected: null }
-      if (Number.isInteger(error?.status)) return failureOf(error.status, null, { dimension })
+      if (Number.isInteger(error?.status)) {
+        const failure = failureOf(error.status, null, { dimension })
+        return upstream.limit?.upstreamMax
+          ? { ...failure, limit: upstream.limit, note: '上游拒绝了这一档，并明确返回了上限' }
+          : failure
+      }
       return { note: '未能读取有效的原生接口回复，请检查模型和接口路径', stop: false, rejected: null }
     } finally {
       deadline.close()
     }
   }
-  async function measure(dimension, content, tools = undefined) {
-    if (nativeStream) return measureNative(dimension, content, tools)
+  async function measureMessages(dimension, messages, tools, maxTokens, followup) {
+    if (nativeStream) return measureNative(dimension, messages, tools, maxTokens)
     const isVision = dimension === 'vision'
-    const useNamedFunction = dimension === 'tool_call' && name === 'gpt-5.6-sol'
+    const useNamedFunction = dimension === 'tool_call' && name === 'gpt-5.6-sol' && !followup
     const body = buildChatBody({
       model: name,
-      messages: [{ role: 'user', content }],
+      messages,
       tools,
-      maxTokens: isVision ? MAX_VISION_TOKENS : MAX_TEXT_TOKENS,
+      maxTokens,
+      // 明确限额检测优先请求一次性 JSON，标准响应自带用量。
+      stream: !deep || dimension === 'tool_call',
       streamUsage,
       reasoningEffort: useNamedFunction ? 'none' : (LOW_EFFORT_MODELS.has(name) ? 'low' : undefined),
     })
@@ -222,25 +157,48 @@ async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
     if (useNamedFunction) {
       Object.assign(body, { tool_choice: { type: 'function', function: { name: TOOL_NAME } } })
     }
-    const deadline = createDeadline(signal, isVision ? VISION_TIMEOUT_MS : TEXT_TIMEOUT_MS)
+    const deadline = createDeadline(signal, deep ? DEEP_REQUEST_TIMEOUT_MS : isVision ? VISION_TIMEOUT_MS : TEXT_TIMEOUT_MS)
     let response
     try {
-      response = await post(fetchImpl ?? http.fetchStream, url, headers, body, deadline.signal)
+      const requestHeaders = body.stream ? headers : { ...headers, Accept: 'application/json' }
+      response = await post(fetchImpl ?? http.fetchStream, url, requestHeaders, body, deadline.signal, deep)
     } finally {
       deadline.close()
     }
     if (signal?.aborted) return { note: CANCELLED, stop: true, rejected: null }
     if (response.note) return response
     const evidence = readEvidence(response.text)
-    if (!response.ok) {
-      const error = responseFault(evidence.frames) ?? evidence.frames[0] ?? response.text
-      return failureOf(response.status, error, { dimension, streaming: evidence.streaming })
+    const fault = responseFault(evidence.frames)
+    if (!response.ok || fault !== null) {
+      const error = fault ?? evidence.frames[0] ?? response.text
+      const failure = failureOf(response.status, error, { dimension, streaming: evidence.streaming })
+      const limit = deep ? explicitUpstreamMax(mode, response.status, error) : null
+      return limit?.upstreamMax ? { ...failure, limit, note: '上游拒绝了这一档，并明确返回了上限' } : failure
     }
-    const error = responseFault(evidence.frames)
-    if (error !== null) return failureOf(response.status, error, { dimension, streaming: evidence.streaming })
     if (evidence.malformed) return { note: '上游返回空响应或无效的对话格式', stop: false, rejected: null }
     return evidence
   }
+  if (mode !== undefined && !deep) return complete('无法识别的能力检测类型')
+  if (deep) {
+    const measureDeep = (messages, tools, maxTokens, followup) =>
+      measureMessages(mode === 'tool_roundtrip' ? 'tool_call' : mode, messages, tools, maxTokens, followup)
+    const found = mode === 'tool_roundtrip'
+      ? await probeToolRoundtrip({
+        measure: measureDeep, tool: PROBE_TOOL,
+        bind: (first, message) => first.native ? bindNativeMessage(first.native, message) : message,
+      })
+      : await probeLimit(mode, measureDeep)
+    const { note, limit, passed, failed } = found
+    return {
+      ...complete(failed ? note : ''), mode,
+      results: mode === 'tool_roundtrip' ? { tool_roundtrip: passed ? true : null } : {},
+      notes: note ? { [mode]: note } : {},
+      ...(limit ? { limit } : {}),
+    }
+  }
+  const measure = (dimension, content, tools) => measureMessages(
+    dimension, [{ role: 'user', content }], tools, dimension === 'vision' ? MAX_VISION_TOKENS : MAX_TEXT_TOKENS,
+  )
   function recordFailure(dimension, { note, stop = false, rejected = null }) {
     notes[dimension] = note
     if (rejected) {
@@ -280,4 +238,4 @@ async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
   return complete()
 }
 
-module.exports = { probeModel }
+module.exports = { probeModel, PROBE_MODES }

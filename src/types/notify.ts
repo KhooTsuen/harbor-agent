@@ -44,5 +44,7 @@ export interface NotifyBridge {
   onTaskEnd: (callback: (payload: TaskEndPayload) => void) => () => void
 
   /** 用户点了系统通知（主进程先把窗口叫回来，再推这条） */
-  onNotificationClick: (callback: (payload: { id: string }) => void) => () => void
+  onNotificationClick: (
+    callback: (payload: { id: string; kind?: string; taskId?: string }) => void,
+  ) => () => void
 }

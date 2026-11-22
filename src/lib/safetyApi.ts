@@ -132,11 +132,7 @@ export async function taskUnfinished(): Promise<TaskRecord[]> {
   }
 }
 
-/**
- * AG-012：重启后的恢复清单。
- * 比 taskUnfinished 多带「停在哪一步 / 哪些文件被动过 / 恢复过几次」——
- * 都是用户决定「要不要接着做」时该知道的事。
- */
+/** AG-012：读取重启后的恢复清单，包含暂停位置、环境变化与恢复次数。 */
 export async function taskRecovery(workdir = ''): Promise<TaskRecoveryItem[]> {
   if (!bridge?.taskRecovery) return []
   try {
@@ -150,7 +146,6 @@ export async function taskRecovery(workdir = ''): Promise<TaskRecoveryItem[]> {
 export async function taskList(options?: {
   limit?: number
   status?: string
-  /* 主进程的 task:list 一直支持按会话过滤，前端类型漏了 —— AG-011 用上才发现 */
   sessionId?: string
   workdir?: string
 }): Promise<TaskRecord[]> {
@@ -163,7 +158,15 @@ export async function taskList(options?: {
   }
 }
 
-/** AG-037：最近几次的性能时间线（拿不到就给空数组，面板显示「还没有数据」） */
+export async function taskGet(id: string): Promise<TaskRecord | null> {
+  if (!bridge?.taskGet) return null
+  try {
+    return (await bridge.taskGet(id)).task ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function metricsRecent(limit = 5): Promise<PerfTimeline[]> {
   if (!bridge?.metricsRecent) return []
   try {
@@ -173,7 +176,6 @@ export async function metricsRecent(limit = 5): Promise<PerfTimeline[]> {
   }
 }
 
-/** AG-036：最近一批改动的 diff（取不到就给空壳，界面显示「还没有改动」） */
 export async function changesetDiff(sessionId = ''): Promise<ChangeSetDiff> {
   const empty: ChangeSetDiff = {
     id: '',

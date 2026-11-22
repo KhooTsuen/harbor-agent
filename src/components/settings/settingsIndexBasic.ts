@@ -123,12 +123,6 @@ export const SETTINGS_INDEX_BASIC: readonly SettingsEntry[] = [
   },
   {
     tab: 'conversation',
-    label: '每轮结束显示结果摘要',
-    hint: '一轮跑完后在输入框上方给一张结果卡（默认关）',
-    keywords: ['摘要', '总结', '结果', 'summary'],
-  },
-  {
-    tab: 'conversation',
     label: '设置视图（简洁 / 详细）',
     hint: '只改变设置页展示层次，不改配置',
     keywords: ['简洁', '详细', '视图', '简单模式', '高级设置'],

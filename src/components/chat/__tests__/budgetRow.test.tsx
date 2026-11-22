@@ -80,7 +80,8 @@ function draw(record: TaskRecord): void {
         task={record}
         phases={[]}
         now={9000}
-        active={false}
+        open={false}
+        onSelect={() => {}}
         busy={false}
         onOpen={() => {}}
         onResume={() => {}}

@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/Button'
 import { Field } from '@/components/ui/Field'
 import { AdvancedPanel } from './AdvancedPanel'
 import { ModelCapabilityList } from './ModelCapabilityList'
+import { SpecialModelPanel } from './SpecialModelPanel'
 import { IconButton } from '@/components/ui/IconButton'
 import { colorOf, statusOfTool } from '@/lib/statusLanguage'
 
@@ -221,6 +222,15 @@ export function ProviderCard({ provider }: ProviderCardProps) {
                 : undefined,
             )
           }
+        />
+        <SpecialModelPanel
+          key={JSON.stringify([
+            provider.id,
+            provider.baseUrl,
+            provider.chatPath,
+            provider.credentialRef,
+          ])}
+          provider={provider}
         />
       </div>
 

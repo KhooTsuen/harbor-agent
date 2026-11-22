@@ -126,7 +126,7 @@ function register({ ipcMain }) {
    * 界面自己两边都拿得到，让它们并排显示、不一致时指出矛盾才是这个功能的用处。
    */
   ipcMain.handle('provider:probe', async (_event, payload) => {
-    const { probeModel } = require('../core/model-probe.cjs')
+    const { probeModel, PROBE_MODES } = require('../core/model-probe.cjs')
     const providerId = typeof payload?.providerId === 'string' ? payload.providerId : ''
     const model = typeof payload?.model === 'string' ? payload.model : ''
     const fail = (error) => ({ ok: false, providerId, model, at: Date.now(), results: {}, notes: {}, error })
@@ -149,7 +149,11 @@ function register({ ipcMain }) {
       if (age >= 0 && age < CATALOG_VALID_MS && evidence?.nonChat.has(model) && evidence.scope === catalogScope(target, apiKey)) {
         return fail('模型清单标明这是非聊天模型，已跳过聊天能力检测')
       }
-      const result = await probeModel({ provider: target, model, apiKey })
+      const mode = payload?.mode
+      if (mode !== undefined && !PROBE_MODES.includes(mode)) {
+        return fail('未知的模型能力检测模式')
+      }
+      const result = await probeModel({ provider: target, model, apiKey, ...(mode === undefined ? {} : { mode }) })
       const details = ['tool_call', 'vision', 'streaming'].map((dim) => {
         const value = result.results[dim]
         const label = value === true ? '支持' : value === false ? '不支持' : '未确认'

@@ -205,7 +205,10 @@ export function MessageItem({ message, showActions = true, fork, index }: Messag
               <TerminalOutput lines={message.terminalLines} className="mt-3" />
             ) : null}
 
-            <MessageDeliverables message={message} />
+            <MessageDeliverables
+              message={message}
+              taskId={!isStreaming && message.verdict !== 'chat' ? message.execTaskId : undefined}
+            />
 
             {/*
                 这条提问有好几版回答时，回答下面也常显 ‹ n / N ›（切换不重跑）。

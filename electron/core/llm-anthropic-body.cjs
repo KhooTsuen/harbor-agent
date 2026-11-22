@@ -196,12 +196,14 @@ function thinkingConfig(provider, maxTokens) {
   }
 }
 
+const outputBudget = (maxTokens) => Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS
+const anthropicThinkingOf = (options) => thinkingConfig(options.provider, outputBudget(options.maxTokens))
+
 function buildAnthropicBody(options) {
   const { model, messages, tools = [], maxTokens } = options
   if (typeof model !== 'string' || !model.trim()) fail('model', '需要模型名称')
-  // Harbor's zero budget means unlimited. Messages requires a maximum, so use its local default.
-  const max_tokens = Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS
-  const thinking = thinkingConfig(options.provider, max_tokens)
+  const max_tokens = outputBudget(maxTokens)
+  const thinking = anthropicThinkingOf(options)
   const converted = convertMessages(messages, anthropicReplayScope(options, thinking))
   const definitions = convertTools(tools)
   const body = { model, messages: converted.messages, max_tokens, stream: true }
@@ -212,4 +214,4 @@ function buildAnthropicBody(options) {
   return body
 }
 
-module.exports = { isAnthropicPath, buildAnthropicBody }
+module.exports = { isAnthropicPath, buildAnthropicBody, anthropicThinkingOf }

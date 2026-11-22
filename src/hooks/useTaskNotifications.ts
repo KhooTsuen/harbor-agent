@@ -4,7 +4,8 @@ import { subscribeNotificationClick, subscribeTaskEnd } from '@/lib/subscription
 import { useAppStore } from '@/stores/useAppStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useBrowserStore } from '@/stores/useBrowserStore'
-import { useSettingsStore } from '@/stores/useSettingsStore'
+import { requestTaskConversation, requestTaskPanel } from '@/lib/taskDeliveryNavigation'
+import { useTaskConversationNavigation } from '@/components/chat/useTaskConversationNavigation'
 import { useRealBackend } from '@/lib/backend'
 
 /* ══════════════════════════════════════════════════════════════
@@ -27,8 +28,13 @@ import { useRealBackend } from '@/lib/backend'
    ══════════════════════════════════════════════════════════════ */
 
 /** 跳到某条任务的结果：切到它的对话 + 打开右栏任务中心 */
-function openTaskResult(threadId: string): void {
+function openTaskResult(threadId: string, taskId?: string): void {
   if (!threadId) return
+  if (taskId) {
+    requestTaskPanel(taskId, threadId)
+    requestTaskConversation(taskId, threadId)
+    return
+  }
   useAppStore.getState().setActiveThread(threadId)
   useUIStore.getState().setActiveRightTab('tasks')
 }
@@ -56,33 +62,20 @@ function openBrowserWork(threadId: string): void {
 }
 
 export function useTaskNotifications(): void {
+  useTaskConversationNavigation(true)
   /* 点系统通知 → 按通知的 kind 分流（任务结果 / 等你确认的卡片 / Agent 在用浏览器） */
   useEffect(() => {
     if (!useRealBackend) return
-    return subscribeNotificationClick(({ id, kind }) => {
+    return subscribeNotificationClick(({ id, kind, taskId }) => {
       if (kind === 'confirm') openPendingCard(id)
       else if (kind === 'browse') openBrowserWork(id)
-      else openTaskResult(id)
+      else openTaskResult(id, taskId)
     })
   }, [])
 
   useEffect(() => {
     if (!useRealBackend) return
     return subscribeTaskEnd((payload) => {
-      /*
-       * P2 #30：结果摘要。**是否显示由设置决定**（默认关），这里只负责在
-       * 开着的时候把这一轮的事实记下来 —— 判读在 `lib/taskSummary.ts`。
-       *
-       * 只认当前对话：别的对话跑完了，摘要不该压在眼前这条上（那是「不抢焦点」
-       * 的同一条理由）。
-       */
-      if (
-        useSettingsStore.getState().settings.taskSummary &&
-        payload.sessionId === useAppStore.getState().activeThreadId
-      ) {
-        useUIStore.getState().setTaskSummary({ threadId: payload.sessionId, payload })
-      }
-
       /*
        * AG-033：任务**成功完成**且就是当前这条对话 → 亮出「下一步」入口。
        *   · 只看 success（文档说的是「任务完成后」；失败/取消给建议没意义）
@@ -117,7 +110,7 @@ export function useTaskNotifications(): void {
         payload.description,
         {
           label: '查看结果',
-          onClick: () => openTaskResult(payload.sessionId),
+          onClick: () => openTaskResult(payload.sessionId, payload.outcome.taskId),
         },
         /* 类别显式点名：任务结果默认只进「通知」标签，不弹右下角（见 Settings.notifyRoutes） */
         'task',

@@ -1,8 +1,8 @@
 const { createHash } = require('node:crypto')
 const { buildUrl } = require('./llm-body.cjs')
+const { nativeScope, rememberNative, bindNativeMessage, nativeState } = require('./llm-native-replay.cjs')
 
-const byResult = new WeakMap()
-const byMessage = new WeakMap()
+const protocol = 'anthropic'
 
 function anthropicChatUrl({ baseUrl, chatPath }) {
   return buildUrl(baseUrl, chatPath || '/messages')
@@ -10,26 +10,19 @@ function anthropicChatUrl({ baseUrl, chatPath }) {
 
 function anthropicReplayScope({ provider, model, apiKey, baseUrl, chatPath }, thinking) {
   if (!thinking || typeof provider?.id !== 'string' || !provider.id) return undefined
-  return createHash('sha256').update(JSON.stringify([
-    anthropicChatUrl({ baseUrl, chatPath }), model, provider.id, provider.kind, provider.credentialRef, apiKey, thinking,
-  ])).digest('hex')
+  const route = nativeScope(protocol, anthropicChatUrl({ baseUrl, chatPath }), { provider, model, apiKey })
+  return createHash('sha256').update(JSON.stringify([route, thinking])).digest('hex')
 }
 
 function rememberAnthropicTurn(result, scope, blocks) {
-  if (!scope || !blocks?.some(({ type }) => type === 'thinking' || type === 'redacted_thinking')) return
+  if (!scope || !blocks) return
   const calls = result.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, args }))
-  byResult.set(result, { scope, blocks, content: result.content, calls })
-}
-
-function bindAnthropicMessage(result, message) {
-  const turn = byResult.get(result)
-  if (turn) byMessage.set(message, turn)
-  return message
+  rememberNative(result, protocol, scope, { blocks, content: result.content, calls })
 }
 
 function replayAnthropicTurn(message, scope, calls, results) {
-  const turn = byMessage.get(message)
-  if (!turn || turn.scope !== scope || turn.content !== (message.content ?? '') ||
+  const turn = nativeState(message, protocol, scope)
+  if (!turn || turn.content !== (message.content ?? '') ||
       calls.length !== turn.calls.length || results.length !== calls.length ||
       results.some(({ block }) => !block)) return undefined
   if (!calls.every(({ call, block }, index) => {
@@ -41,4 +34,4 @@ function replayAnthropicTurn(message, scope, calls, results) {
   return structuredClone(turn.blocks)
 }
 
-module.exports = { anthropicChatUrl, anthropicReplayScope, rememberAnthropicTurn, bindAnthropicMessage, replayAnthropicTurn }
+module.exports = { anthropicChatUrl, anthropicReplayScope, rememberAnthropicTurn, bindAnthropicMessage: bindNativeMessage, replayAnthropicTurn }

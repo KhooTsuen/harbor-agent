@@ -227,6 +227,9 @@ export const ProviderSchema = z.object({
   enabled: z.boolean(),
 })
 
+export const ModelProbeModeSchema = z.enum(['tool_roundtrip', 'context_limit', 'output_limit'])
+export type ModelProbeMode = z.infer<typeof ModelProbeModeSchema>
+
 /** 未确认的能力是 null。缺项也不能解释为不支持。 */
 export const ModelProbeResultSchema = z.object({
   ok: z.boolean(),
@@ -234,10 +237,19 @@ export const ModelProbeResultSchema = z.object({
   providerId: z.string(),
   model: z.string(),
   results: z.partialRecord(
-    z.enum(['connection', 'streaming', 'tool_call', 'vision', 'usage', 'listed']),
+    z.enum(['connection', 'streaming', 'tool_call', 'vision', 'usage', 'listed', 'tool_roundtrip']),
     z.boolean().nullable(),
   ),
   notes: z.record(z.string(), z.string()),
+  mode: ModelProbeModeSchema.optional(),
+  limit: z
+    .object({
+      attempted: z.array(z.number().int().positive()).max(3),
+      lowerBound: z.number().int().positive().optional(),
+      upstreamMax: z.number().int().positive().optional(),
+      upstreamKind: z.enum(['context', 'input', 'output']).optional(),
+    })
+    .optional(),
   error: z.string().optional(),
 })
 

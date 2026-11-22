@@ -4,7 +4,9 @@ import { Button } from '@/components/ui/Button'
 import { isNonChatModel } from '@/lib/providerModelMetadata'
 import { STATUS_CLASS } from '@/lib/statusLanguage'
 import { cn } from '@/lib/utils'
+import type { ModelProbeMode, ModelProbeResult } from '@/lib/schemas'
 import { CapabilityComparison } from './ModelCapabilityComparison'
+import { ModelDeepProbe } from './ModelDeepProbe'
 import { ModelCapabilityEditor, type SaveCapabilities } from './ModelCapabilityEditor'
 import {
   capabilityText,
@@ -22,6 +24,8 @@ interface RowTest {
   disabled: boolean
   costId: string
   retry: () => void
+  deep?: (mode: ModelProbeMode) => Promise<ModelProbeResult | undefined>
+  scope?: string
 }
 
 export function ModelCapabilityRow({
@@ -111,6 +115,14 @@ export function ModelCapabilityRow({
         {visited ? (
           <div className="space-y-2 border-t border-line-hairline bg-bg-subtle/40 px-2 py-2 text-2xs">
             <CapabilityComparison row={row} showProbe={Boolean(test)} />
+            {test?.deep && !nonChat ? (
+              <ModelDeepProbe
+                key={test.scope}
+                disabled={test.disabled}
+                model={model}
+                run={test.deep}
+              />
+            ) : null}
             {save ? (
               <ModelCapabilityEditor
                 probe={probe}

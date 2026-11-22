@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,15 +26,6 @@ const SRC = join(__dirname, '..', '..', '..')
 
 /* AG-035：「诊断」是**按需**拉的一份报告 —— 这里用假的桥替身，别的测试不受影响 */
 const h = vi.hoisted(() => ({ calls: [] as string[], replies: [] as string[] }))
-
-/* ══════════════════════════════════════════════════════════════
-   任务行（AG-028 收尾：横幅撤掉、动作搬进任务中心）
-
-   为什么要真渲染而不是源码守卫：先写的那版守卫断言的是
-   `toContain('继续')` —— **注释里的字也算**，把「继续」按钮删掉照样绿
-   （变异测试①没抓住，正是这个项目反复踩的那个坑）。
-   这里改成真的挂载、真的点，断言回调被调用。
-   ══════════════════════════════════════════════════════════════ */
 
 let container: HTMLDivElement
 let root: Root
@@ -80,22 +71,25 @@ function draw(
   handlers: { resume?: () => void; giveUp?: () => void; open?: () => void; del?: () => void } = {},
   recovery?: TaskRecoveryItem,
 ) {
-  act(() => {
-    root.render(
+  function Harness() {
+    const [open, setOpen] = useState(false)
+    return (
       <TaskRow
         task={record}
         recovery={recovery}
         phases={[]}
         now={9000}
-        active={false}
+        open={open}
+        onSelect={() => setOpen(!open)}
         busy={false}
         onOpen={handlers.open ?? (() => {})}
         onResume={handlers.resume ?? (() => {})}
         onGiveUp={handlers.giveUp ?? (() => {})}
         onDelete={handlers.del ?? (() => {})}
-      />,
+      />
     )
-  })
+  }
+  act(() => root.render(<Harness />))
   return container
 }
 
@@ -144,17 +138,21 @@ describe('AG-028 / 任务行（真渲染）', () => {
     }
   })
 
-  it('★ 点任务名回到它属于的那条对话', () => {
+  it('★ 点任务标题展开详情，单独的「定位到对话」按钮才跳转', () => {
     let opened = 0
     const el = draw(task(), {
       open: () => {
         opened += 1
       },
     })
-    act(() => {
-      el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click()
-    })
+    const title = el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')!
+    act(() => title.click())
+    expect(title.getAttribute('aria-expanded')).toBe('true')
+    expect(opened).toBe(0)
+    act(() => button(el, '定位到对话')?.click())
     expect(opened).toBe(1)
+    act(() => title.click())
+    expect(title.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('★ 收起时先显示状态原因，再显示当前步骤', () => {
@@ -173,7 +171,7 @@ describe('AG-028 / 任务行（真渲染）', () => {
     expect(el.textContent).not.toContain('历时')
     expect(el.textContent).not.toContain('更新')
 
-    act(() => button(el, '详情')?.click())
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     expect(el.textContent).toContain('1 Tool')
     expect(el.textContent).toContain('历时')
     expect(el.textContent).toContain('更新')
@@ -195,7 +193,7 @@ describe('AG-028 / 任务行（真渲染）', () => {
   it('★ 诊断是按需拉的 —— 不点就不请求（AG-030：不默认刷屏）', () => {
     h.calls = []
     const el = draw(task({ status: 'failed' }))
-    act(() => button(el, '详情')?.click())
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     expect(h.calls.length).toBe(0)
     expect(el.textContent).not.toContain('上一轮出错了')
   })
@@ -204,7 +202,7 @@ describe('AG-028 / 任务行（真渲染）', () => {
     h.calls = []
     h.replies = ['上一轮出错了：供应商 401']
     const el = draw(task({ status: 'failed' }))
-    act(() => button(el, '详情')?.click())
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
 
     await act(async () => {
       button(el, '诊断')?.click()
@@ -223,16 +221,22 @@ describe('AG-028 / 任务行（真渲染）', () => {
     expect(h.calls.length).toBe(1)
   })
 
-  it('计划与时间线只在展开「详情」后出现', () => {
+  it('计划与时间线在任务展开后还要分别按需展开', () => {
     /* 当前步骤在收起时本来就显示（那是 AG-028 要求的一行），
        所以用一个只有时间线里才会出现的 Tool 摘要当探针。 */
     const el = draw(
       task({ steps: [{ at: 2, tool: 'read_file', ok: true, ms: 5, summary: '读了配置文件' }] }),
     )
     expect(el.textContent).not.toContain('读了配置文件')
-    const detail = button(el, '详情')
+    const detail = el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')
     expect(detail).toBeTruthy()
     act(() => detail?.click())
+    expect(el.textContent).not.toContain('读了配置文件')
+    expect(el.textContent).not.toContain('1. 分析')
+    act(() => button(el, '计划')?.click())
+    expect(el.textContent).toContain('1. 分析')
+    expect(el.textContent).not.toContain('读了配置文件')
+    act(() => button(el, '时间线')?.click())
     expect(el.textContent).toContain('读了配置文件')
   })
 
@@ -253,7 +257,7 @@ describe('AG-028 / 任务行（真渲染）', () => {
         canResume: true,
       },
     )
-    const detail = button(el, '详情')
+    const detail = el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')
     act(() => detail?.click())
     const text = el.textContent ?? ''
     expect(text).toContain('这个任务暂停之后 1 个文件被改过（run.js）')

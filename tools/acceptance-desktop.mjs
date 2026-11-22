@@ -274,7 +274,11 @@ try {
     assert.equal(evidence.requests[0]?.hasImage, true)
     assert.ok(evidence.requests.some((item) => item.returnedTool === 'verify'))
   }
-  evidence.steps.push({ phase: 2, taskId: final.id, sessionId: final.sessionId, status: final.status, firstMtimeNs: time, resumeCount: final.resumeCount, writes: 2 })
+  await click('delivery task link', ['查看任务'], 'section[aria-label="交付"] button')
+  await click('delivery conversation link', ['定位到对话'], '[aria-label="任务中心"] button')
+  await click('delivery changes link', ['查看改动 · 2 个文件'], 'section[aria-label="交付"] button')
+  await wait('task-specific changes', () => evaluate(`document.querySelector('[aria-label="任务改动"]')?.innerText.includes('second.txt')`))
+  evidence.steps.push({ phase: 2, taskId: final.id, sessionId: final.sessionId, status: final.status, firstMtimeNs: time, resumeCount: final.resumeCount, writes: 2, deliveryLinks: true })
   assert.deepEqual(await stop(), { code: 0, signal: null })
   assert.equal(verifyCandidate(candidate), count)
   evidence.interactionResult = 'PASS'

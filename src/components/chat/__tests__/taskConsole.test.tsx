@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskRecord } from '@/types/safety'
@@ -68,21 +68,24 @@ function task(patch: Partial<TaskRecord> = {}): TaskRecord {
 }
 
 function draw(record: TaskRecord): void {
-  act(() => {
-    root.render(
+  function Harness() {
+    const [open, setOpen] = useState(false)
+    return (
       <TaskRow
         task={record}
         phases={[]}
         now={9000}
-        active={false}
+        open={open}
+        onSelect={() => setOpen(!open)}
         busy={false}
         onOpen={() => {}}
         onResume={() => {}}
         onGiveUp={() => {}}
         onDelete={() => {}}
-      />,
+      />
     )
-  })
+  }
+  act(() => root.render(<Harness />))
 }
 
 const byText = (label: string) =>
@@ -123,7 +126,7 @@ describe('AG-042 / 控制台', () => {
         },
       }),
     )
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     /* 默认折叠：只有一行「控制台」汇总 */
     expect(container.textContent).toContain('控制台')
     expect(container.textContent).not.toContain('Tool Calls')
@@ -165,7 +168,7 @@ describe('AG-042 / 控制台', () => {
      * 所以详情里给一个常驻入口，这条钉住它。
      */
     draw(task({ status: 'completed', pauseReason: '', budgetHit: null }))
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     act(() => byPrefix('控制台')?.click())
     act(() => byText('调整预算')?.click())
     /* 展开的是同一个 BudgetEditor：五个字段的 aria-label 都得在 */
@@ -178,7 +181,7 @@ describe('AG-042 / 控制台', () => {
 
   it('★ 计划全做完 → 写「计划已做完」，不写「（没有计划）」', () => {
     draw(task({ status: 'completed', plan: ['[x] 第一步', '[x] 第二步'] }))
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     act(() => byPrefix('控制台')?.click())
     const text = container.textContent ?? ''
     expect(text).toContain('计划已做完')
@@ -191,7 +194,7 @@ describe('AG-042 / 控制台', () => {
      * 用户点了以后找不到权限在哪，体感就是「点不开」。
      */
     draw(task({ status: 'running' }))
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     act(() => byPrefix('控制台')?.click())
     act(() => byText('调整权限')?.click())
     const state = useUIStore.getState()
@@ -201,7 +204,7 @@ describe('AG-042 / 控制台', () => {
 
   it('★ 跑完的任务不给「暂停 / 停止」（没得停）', () => {
     draw(task({ status: 'completed' }))
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     act(() => byPrefix('控制台')?.click())
     expect(byText('暂停')).toBeUndefined()
     expect(byText('停止')).toBeUndefined()
@@ -212,7 +215,7 @@ describe('AG-042 / 控制台', () => {
 
   it('★ 用量分行（AG-044）：总数之外把入 / 出也说出来', () => {
     draw(task({ status: 'running', tokens: 12_300, tokensIn: 8_100, tokensOut: 4_200 }))
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     act(() => byPrefix('控制台')?.click())
     expect(container.textContent).toContain('本任务 12.3k token（入 8.1k / 出 4.2k）')
   })
@@ -220,7 +223,7 @@ describe('AG-042 / 控制台', () => {
   it('★ 老任务只有总数 → 不编入 / 出（AG-044）', () => {
     /* AG-044 之前建的任务没有 tokensIn/tokensOut —— 只能显示总数 */
     draw(task({ status: 'completed', tokens: 42_000 }))
-    act(() => byText('详情')?.click())
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
     act(() => byPrefix('控制台')?.click())
     const text = container.textContent ?? ''
     expect(text).toContain('本任务 42.0k token')

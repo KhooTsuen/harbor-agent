@@ -143,7 +143,7 @@ async function run(options) {
    */
   let endReason = 'completed'
   try {
-    const result = await runLoop({ ...options, taskId: task.id, changeSetId, emit: countingEmit })
+    const result = await runLoop({ ...options, resumed, sessionId: task.sessionId, taskId: task.id, changeSetId, emit: countingEmit })
     if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     if (changeSetId) changeset.commit(changeSetId, { verified: result.verified ?? null })
 

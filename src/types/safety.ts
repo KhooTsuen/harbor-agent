@@ -118,7 +118,10 @@ export interface SafetyBridge extends TaskBridge, ProfileBridge {
     changesets: ChangeSetSummary[]
   }>
   /** AG-036：最近一批改动的 diff（右栏「审查」标签用）—— 纯读 */
-  changesetDiff: (payload?: { sessionId?: string }) => Promise<{ ok: boolean; diff: ChangeSetDiff }>
+  changesetDiff: (payload?: {
+    sessionId?: string
+    taskId?: string
+  }) => Promise<{ ok: boolean; diff: ChangeSetDiff }>
   /** AG-037：最近几次的性能时间线（性能面板用）—— 纯读，读的是内存里的那几份 */
   metricsRecent: (payload?: { limit?: number }) => Promise<{ ok: boolean; items: PerfTimeline[] }>
   changesetGet: (id: string) => Promise<{ ok: boolean; changeset: Record<string, unknown> | null }>

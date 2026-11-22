@@ -103,8 +103,10 @@ function convertInput(messages, options) {
       input.push(asHistory(entry.output))
       continue
     }
-    if (entry.calls.length === 0 || entry.text.length > 0) input.push(messageItem(entry.role, entry.text))
-    if (entry.calls.length === 0) continue
+    if (entry.calls.length === 0) {
+      input.push(messageItem(entry.role, entry.text))
+      continue
+    }
 
     // Only match within the same contiguous assistant/tool batch. Never infer a
     // missing result or associate an old output with a later reused call ID.
@@ -119,13 +121,13 @@ function convertInput(messages, options) {
       if (callCounts.get(id) === 1 && outputCounts.get(id) === 1 && !usedIds.has(id)) matched.add(id)
     }
     // Keep protocol pairs contiguous; labeled history is context, not part of a tool round.
-    const replay = replayForMessage(entry.message, options, matched.size === entry.calls.length)
-    for (const call of entry.calls) {
-      if (!matched.has(call.call_id)) continue
-      for (const record of replay) if (record.beforeCall === call.call_id) input.push(record.item)
-      input.push(call)
+    const complete = matched.size === entry.calls.length && outputs.length === entry.calls.length
+    const replay = replayForMessage(entry.message, options, complete)
+    if (replay) input.push(...replay)
+    else {
+      if (entry.text.length > 0) input.push(messageItem(entry.role, entry.text))
+      for (const call of entry.calls) if (matched.has(call.call_id)) input.push(call)
     }
-    for (const record of replay) if (record.beforeCall === undefined) input.push(record.item)
     for (const output of outputs) if (matched.has(output.call_id)) input.push(output)
     for (const call of entry.calls) if (!matched.has(call.call_id)) input.push(asHistory(call))
     for (const output of outputs) if (!matched.has(output.call_id)) input.push(asHistory(output))

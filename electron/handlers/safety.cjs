@@ -233,10 +233,11 @@ function register({ ipcMain }) {
     items: recovery.scan({ workdir: String(options.workdir ?? '') }),
   }))
 
-  ipcMain.handle('task:get', (_event, id) => ({
-    ok: true,
-    task: withBudget(task.get(String(id ?? ''))),
-  }))
+  ipcMain.handle('task:get', (_event, id) => {
+    const record = typeof id === 'string' && /^task_[a-z0-9_]+$/i.test(id) ? task.get(id) : null
+    return { ok: true, task: withBudget(record),
+      outcome: record ? require('../core/task-outcome.cjs').outcomeOf(record) : undefined }
+  })
 
   /*
    * AG-035：诊断报告。
@@ -286,7 +287,8 @@ function register({ ipcMain }) {
 
   ipcMain.handle('changeset:diff', (_event, payload = {}) => ({
     ok: true,
-    diff: changesetDiff.latest({ sessionId: String(payload.sessionId ?? '') }),
+    diff: payload.taskId === undefined ? changesetDiff.latest({ sessionId: String(payload.sessionId ?? '') })
+      : changesetDiff.forTask(typeof payload.taskId === 'string' && /^task_[a-z0-9_]+$/i.test(payload.taskId) ? task.get(payload.taskId) : null, payload.sessionId),
   }))
 
   /* ── 凭证库状态（**不返回值**）──────────────────────────── */

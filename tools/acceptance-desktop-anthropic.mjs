@@ -15,8 +15,8 @@ export function anthropicInput(req, body, phase, call) {
   const blocks = input.flatMap((message) => typeof message.content === 'string' ? [] : message.content)
   const hasImage = blocks.some((part) => part.type === 'image' && part.source.type === 'base64' && part.source.data.length > 0)
   if (phase === 1 && call === 1) assert.ok(hasImage, '首个请求缺少 Claude 图片内容')
-  const expected = phase === 1 && call >= 2 ? 'first' : phase === 2 && call === 2 ? 'second' : phase === 2 && call >= 3 ? 'verify' : ''
-  if (phase === 2 && call === 1) assert.ok(!blocks.some((part) => part.type === 'thinking'))
+  const expected = phase === 1 && call >= 2 || phase === 2 && call === 1 ? 'first'
+    : phase === 2 && call === 2 ? 'second' : phase === 2 && call >= 3 ? 'verify' : ''
   if (expected) {
     const id = `toolu_${expected}`
     const index = input.findIndex((message) => message.role === 'assistant' &&

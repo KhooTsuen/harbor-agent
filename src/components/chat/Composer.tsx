@@ -19,7 +19,6 @@ import { FileAttachments } from './composer/FileAttachments'
 import { CapabilityWarning } from './composer/CapabilityWarning'
 import { SendAvailability } from './composer/SendAvailability'
 import { PlanBar } from './composer/PlanBar'
-import { TaskSummaryCard } from './composer/TaskSummaryCard'
 import { useComposerState } from './composer/useComposerState'
 import { enterIntent } from './composer/enterIntent'
 import { AboveInputCards } from './AboveInputCards'
@@ -275,8 +274,7 @@ export function Composer({ onFocusRequest }: ComposerProps) {
         {/* 这活当前模型干得了吗（据声明，不是实测） */}
         <CapabilityWarning />
 
-        {/* 输入框上方只放一样：任务刚跑完 → 下一步（AG-033）；平时 → 建议回复 */}
-        <TaskSummaryCard />
+        {/* 任务刚跑完 → 下一步（AG-033）；平时 → 建议回复 */}
         <NextSteps />
         {activeThreadId ? (
           <SuggestionChips threadId={activeThreadId} onPick={(text) => setInput(text)} />

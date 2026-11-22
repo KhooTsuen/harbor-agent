@@ -24,10 +24,8 @@ export function responsesInput(body, phase, call) {
   const hasImage = input.some((item) => item.role === 'user' && Array.isArray(item.content) &&
     item.content.some((part) => part.type === 'input_image' && part.image_url.startsWith('data:image/')))
   if (phase === 1 && call === 1) assert.ok(hasImage, '首个请求缺少 Responses 图片条目')
-  const expected = phase === 1 && call >= 2 ? 'first' : phase === 2 && call === 2 ? 'second' : phase === 2 && call >= 3 ? 'verify' : ''
-  if (phase === 2 && call === 1) {
-    assert.ok(!input.some((item) => item.type === 'reasoning'), '重启恢复不得从磁盘载入加密推理条目')
-  }
+  const expected = phase === 1 && call >= 2 || phase === 2 && call === 1 ? 'first'
+    : phase === 2 && call === 2 ? 'second' : phase === 2 && call >= 3 ? 'verify' : ''
   if (expected) {
     const id = `call_${expected}`
     const position = input.findIndex((item) => item.type === 'function_call' && item.call_id === id)

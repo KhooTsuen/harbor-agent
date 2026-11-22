@@ -11,11 +11,6 @@ function nativeStreamFor(chatPath) {
   return null
 }
 
-function bindNativeMessage(result, message) {
-  require('./llm-responses-replay.cjs').bindResponseMessage(result, message)
-  require('./llm-gemini.cjs').bindGeminiMessage(result, message)
-  require('./llm-anthropic.cjs').bindAnthropicMessage(result, message)
-  return message
-}
+const { bindNativeMessage } = require('./llm-native-replay.cjs')
 
 module.exports = { nativeStreamFor, isAnthropicPath, bindNativeMessage }

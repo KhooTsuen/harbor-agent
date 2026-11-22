@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, RotateCcw } from 'lucide-react'
 import type { ChangeSetSummary, TaskRecord } from '@/types/safety'
 import { cn } from '@/lib/utils'
@@ -16,18 +16,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { TASK_GROUPS, groupTasks } from './taskCenterModel'
 import { TaskRow } from './TaskRow'
 import { useTaskConversationNavigation } from './useTaskConversationNavigation'
-
-/* ══════════════════════════════════════════════════════════════
-   后台任务中心（AG-028）
-
-   数据只来自 useTaskStore → 后端 task.cjs，不另造一份任务真相。
-
-   AG-028 收尾：对话顶部那条横幅**整个撤掉了**，它的能力（继续 / 放弃 /
-   计划版本 / 时间线 / 环境变化警告 / 撤销最近一次改动）全部并到这里 ——
-   任务相关的东西只在一个地方出现。打开应用不会再先看到一条黄条
-   （用户反馈「一打开 Agent 有点迷茫」），未完成的任务改由启动提示
-   指向这里。
-   ══════════════════════════════════════════════════════════════ */
+import { useTaskPanelSelection } from './useTaskPanelSelection'
 
 /** 这两个分组不给「清空」—— 任务在跑或等你确认，该做的是停止/回答，不是删记录 */
 const LIVE_GROUPS: readonly TaskRecord['status'][] = ['running', 'waiting_user']
@@ -77,7 +66,15 @@ export function TaskCenter() {
     return () => window.clearInterval(timer)
   }, [hasRunning])
 
+  const { selected, requested, extra, unavailable, toggle, matches } = useTaskPanelSelection(tasks)
   const groups = useMemo(() => groupTasks(tasks), [tasks])
+  const scrollTarget = useRef<HTMLButtonElement>(null)
+  const locating = requested !== null && selected === requested
+  const visibleTarget =
+    locating && (extra || tasks.some((task) => matches(selected, task))) ? requested : null
+  useEffect(() => {
+    if (loaded && visibleTarget) scrollTarget.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [loaded, visibleTarget])
   /* 只有真的这一类才有东西时才算「活着的分组」（AG-030：不让零值占地方）*/
   const activeGroups = useMemo(
     () => TASK_GROUPS.filter((group) => (groups.get(group.status)?.length ?? 0) > 0),
@@ -156,11 +153,32 @@ export function TaskCenter() {
     })
   }
 
+  function renderTask(task: TaskRecord) {
+    const open = matches(selected, task)
+    return (
+      <TaskRow
+        key={task.id}
+        task={task}
+        recovery={recoveryById.get(task.id)}
+        phases={task.sessionId === activeThreadId ? phases : []}
+        now={now}
+        open={open}
+        titleRef={open && locating ? scrollTarget : undefined}
+        busy={busy === task.id}
+        onSelect={() => toggle(task)}
+        onOpen={() => openTaskConversation(task)}
+        onResume={() => resume(task)}
+        onGiveUp={() => void giveUp(task)}
+        onDelete={() => void removeTask(task)}
+      />
+    )
+  }
+
   if (!loaded) {
     return <p className="p-3 text-xs text-fg-tertiary">正在读取任务记录…</p>
   }
 
-  if (tasks.length === 0 && changesets.length === 0) {
+  if (tasks.length === 0 && changesets.length === 0 && !locating) {
     return (
       <TaskCenterEmpty
         scope={taskScope}
@@ -175,7 +193,7 @@ export function TaskCenter() {
         <div className="min-w-0 flex-1">
           <h2 className="text-xs font-medium text-fg-primary">后台任务</h2>
           <p className="text-2xs text-fg-tertiary">
-            共 {tasks.length} 条 · {contextLabel} · 点任务回到对应对话，详情里有计划与时间线
+            共 {tasks.length} 条 · {contextLabel}
           </p>
         </div>
         <button
@@ -201,6 +219,17 @@ export function TaskCenter() {
         要一眼看「有没有在跑的」，看第一个分组就够了。
       */}
       <div className="flex flex-col gap-3">
+        {extra ? (
+          <section aria-label="定位的任务">
+            <h3 className="mb-1 px-0.5 text-2xs font-medium text-fg-tertiary">定位的任务</h3>
+            {renderTask(extra)}
+          </section>
+        ) : null}
+        {locating && !visibleTarget ? (
+          <p role="status" className="px-0.5 text-2xs text-fg-tertiary">
+            {unavailable ? '找不到这条任务记录。' : '正在查找任务记录…'}
+          </p>
+        ) : null}
         {activeGroups.map((group) => {
           const entries = groups.get(group.status) ?? []
           return (
@@ -221,23 +250,7 @@ export function TaskCenter() {
                   </button>
                 )}
               </div>
-              <div className="flex flex-col gap-1.5">
-                {entries.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    recovery={recoveryById.get(task.id)}
-                    phases={task.sessionId === activeThreadId ? phases : []}
-                    now={now}
-                    active={task.sessionId === activeThreadId}
-                    busy={busy === task.id}
-                    onOpen={() => openTaskConversation(task)}
-                    onResume={() => resume(task)}
-                    onGiveUp={() => void giveUp(task)}
-                    onDelete={() => void removeTask(task)}
-                  />
-                ))}
-              </div>
+              <div className="flex flex-col gap-1.5">{entries.map(renderTask)}</div>
             </section>
           )
         })}

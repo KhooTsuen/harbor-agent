@@ -66,7 +66,13 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
     metrics.begin(phaseKey, { requestTime: payload?.requestTime })
 
     /* 事件怎么出去（总线 + 时间线 + 批处理）全在 core/chat-emit.cjs 里 */
-    const { emit, flush } = createEmitter({ requestId, phaseKey, send })
+    const emitter = createEmitter({ requestId, phaseKey, send })
+    const { flush } = emitter
+    let notifiedTaskId = ''
+    function emit(event) {
+      if (event.type === 'task' && typeof event.taskId === 'string') notifiedTaskId = event.taskId
+      emitter.emit(event)
+    }
 
     if (!provider) {
       const error = effective._modelProviderId ? '当前对话指定的供应商已不可用或不再提供此模型，请重新选择' : '还没有配置供应商，去「设置 → 模型」里加一个'
@@ -201,7 +207,7 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
         }
       } finally {
         /* AG-029：这轮结束（成功/失败/中断都走 finally）→ 交给主进程决定要不要通知 */
-        void taskEnd?.({ sessionId })
+        if (notifiedTaskId) void taskEnd?.({ sessionId, taskId: notifiedTaskId })
 
         /*
          * M1：一轮结束 → 立刻冲一次错误观察哨（别等 15s 定时器 / 进程退出，否则右栏
