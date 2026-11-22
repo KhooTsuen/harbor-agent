@@ -48,8 +48,15 @@ test('Gemini 跨页去重，忽略嵌入模型并拒绝重复游标', async () =
 
 test('Ollama 原生清单与聊天仅对明确回环地址启用无密钥模式', async () => {
   const options = { baseUrl: 'http://127.0.0.1:11434', chatPath: '/api/chat' }
-  const { requests, result } = await list(options, [{ models: [{ model: 'tiny:latest' }] }])
-  assert.deepEqual(result, { ok: true, models: ['tiny:latest'] })
+  const { requests, result } = await list(options, [
+    { models: [{ model: 'tiny:latest' }] },
+    { capabilities: ['completion', 'tools', 'vision'], model_info: { 'general.architecture': 'tiny', 'tiny.context_length': 4096 } },
+  ])
+  assert.deepEqual(result.models, ['tiny:latest'])
+  assert.equal(result.ok, true)
+  assert.equal(result.metadata?.['tiny:latest']?.context_window, 4096)
+  assert.equal(result.metadata?.['tiny:latest']?.vision, true)
+  assert.equal(requests[1].url.pathname, '/api/show')
   assert.equal(requests[0].url.pathname, '/api/tags')
   assert.equal(requests[0].headers.Authorization, undefined)
   assert.equal(kinds.canHttp(options, () => false), true)

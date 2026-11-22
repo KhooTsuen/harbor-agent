@@ -40,6 +40,50 @@ function parseOllamaCatalog(raw) {
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonblank = (value) => typeof value === 'string' && Boolean(value.trim())
 
+function ollamaShowRequest({ baseUrl, chatPath = '/api/chat', apiKey, model }) {
+  if (!nonblank(model)) throw new TypeError('Ollama 需要模型名称')
+  return {
+    url: ollamaUrl(baseUrl, chatPath, 'show'), method: 'POST', redirect: /** @type {const} */ ('error'),
+    headers: { ...headersFor(apiKey, 'application/json'), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  }
+}
+
+/** @returns {import('./model-list-metadata.cjs').ModelMetadata | undefined} */
+function parseOllamaModelDetails(raw) {
+  if (!isObject(raw) || Object.hasOwn(raw, 'error')) return undefined
+  /** @type {import('./model-list-metadata.cjs').ModelMetadata} */
+  const metadata = {}
+  const capabilities = raw.capabilities
+  if (Array.isArray(capabilities) && capabilities.length && capabilities.every(nonblank)) {
+    if (capabilities.includes('completion')) {
+      metadata.kind = 'chat'
+      metadata.streaming = true // /api/chat 对 completion 模型提供 NDJSON 流。
+    } else {
+      // audio 是输入能力，speech 才表示音频输出。多个非对话用途同时声明时保留未知。
+      /** @type {import('./model-list-metadata.cjs').ModelKind[]} */
+      const kinds = []
+      if (capabilities.includes('embedding')) kinds.push('embedding')
+      if (capabilities.includes('image')) kinds.push('image_generation')
+      if (capabilities.includes('speech')) kinds.push('audio')
+      if (kinds.length === 1) metadata.kind = kinds[0]
+    }
+    if (metadata.kind || capabilities.includes('tools')) metadata.tool_call = capabilities.includes('tools')
+    if (metadata.kind || capabilities.includes('vision')) metadata.vision = capabilities.includes('vision')
+  }
+  const info = raw.model_info
+  if (isObject(info)) {
+    const architecture = info['general.architecture']
+    // 官方示例使用架构字段；旧实现省略架构时，只接受唯一的同级上下文键。
+    const keys = nonblank(architecture) ? [`${architecture}.context_length`]
+      : Object.keys(info).filter((key) => /^[\w-]+\.context_length$/.test(key))
+    const context = keys.length === 1 && Object.hasOwn(info, keys[0]) ? info[keys[0]] : undefined
+    if (Number.isSafeInteger(context) && context > 0) metadata.context_window = context
+  }
+  // parameters 中的 num_ctx、num_predict 是运行设置，不能用作模型上限。
+  return Object.keys(metadata).length ? metadata : undefined
+}
+
 function contentParts(value, role) {
   if (typeof value === 'string') return { content: value }
   if (!Array.isArray(value)) throw new TypeError('Ollama 消息内容需要字符串或 Chat 内容数组')
@@ -161,4 +205,7 @@ function ollamaChatRequest(options) {
   }
 }
 
-module.exports = { isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaChatRequest, isObject, nonblank }
+module.exports = {
+  isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaChatRequest,
+  ollamaShowRequest, parseOllamaModelDetails, isObject, nonblank,
+}

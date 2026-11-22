@@ -4,7 +4,10 @@ const http = require('./http.cjs')
 const { onAbort } = require('./abort.cjs')
 const { createIdleGuard } = require('./llm-idle.cjs')
 const { abortError } = require('./llm-stream-sse.cjs')
-const { ollamaChatRequest, isObject, nonblank, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog } = require('./llm-ollama-body.cjs')
+const {
+  ollamaChatRequest, isObject, nonblank, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog,
+  ollamaShowRequest, parseOllamaModelDetails,
+} = require('./llm-ollama-body.cjs')
 
 const MAX_STREAM_BYTES = 16 * 1024 * 1024
 const MAX_LINE_BYTES = 1024 * 1024
@@ -204,4 +207,56 @@ async function chatOllamaStream(options, reportUsage = () => {}) {
   return state.finish()
 }
 
-module.exports = { chatOllamaStream, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog }
+const SHOW_TIMEOUT_MS = 3_000
+const MAX_SHOW_BYTES = 1024 * 1024
+
+/**
+ * 查询一个模型的可选标准元数据。调用方取消时抛 AbortError，其他失败或无有效元数据时返回 undefined。
+ * @param {{baseUrl: string, chatPath?: string, apiKey?: string, model: string, signal?: AbortSignal, fetchImpl?: typeof fetch}} options
+ * @returns {Promise<import('./model-list-metadata.cjs').ModelMetadata | undefined>}
+ */
+async function ollamaModelDetails({ baseUrl, chatPath, apiKey, model, signal, fetchImpl = http.fetch }) {
+  if (signal?.aborted) throw abortError()
+  const controller = new AbortController()
+  let offAbort = () => {}
+  let timeout
+  const stopped = new Promise((resolve) => {
+    const stop = () => {
+      controller.abort()
+      resolve(undefined)
+    }
+    timeout = setTimeout(stop, SHOW_TIMEOUT_MS)
+    offAbort = onAbort(signal, stop)
+  })
+
+  async function load() {
+    const { url, ...init } = ollamaShowRequest({ baseUrl, chatPath, apiKey, model })
+    const response = await fetchImpl(url, { ...init, signal: controller.signal })
+    if (controller.signal.aborted || !response?.ok || response.redirected ||
+        response.status >= 300 && response.status < 400) {
+      void response?.body?.cancel().catch(() => {})
+      return undefined
+    }
+    if (typeof response.body?.getReader !== 'function') return undefined
+    // fetch 注入不一定将请求信号传递到响应流，显式把信号绑定到流的读取。
+    const body = response.body.pipeThrough(new globalThis.TransformStream(), { signal: controller.signal })
+    const { buffer, truncated } = await http.readBufferLimited(new globalThis.Response(body, { headers: response.headers }), {
+      maxBytes: MAX_SHOW_BYTES, signal: controller.signal,
+    })
+    if (truncated || controller.signal.aborted) return undefined
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    return parseOllamaModelDetails(JSON.parse(text))
+  }
+
+  try {
+    // 单一总时限覆盖连接、响应读取和收尾，也能应对不处理 abort 的 fetch 实现。
+    return await Promise.race([stopped, load().catch(() => undefined)])
+  } finally {
+    clearTimeout(timeout)
+    offAbort()
+    controller.abort()
+    if (signal?.aborted) throw abortError()
+  }
+}
+
+module.exports = { chatOllamaStream, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaModelDetails }

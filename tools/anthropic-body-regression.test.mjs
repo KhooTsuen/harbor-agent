@@ -99,6 +99,7 @@ test('converts local function definitions and keeps native body fields on an all
     provider: { omitParams: ['max_tokens'], extraBody: { max_tokens: 1, temperature: 0, top_p: 1, top_k: 1,
       stream: false, thinking: { type: 'adaptive' }, tools: [{ type: 'web_search' }], tool_choice: 'any', model: 'override' } } }), {
     model: 'claude-sonnet-5', max_tokens: 16, stream: true, messages: [user([text('hello')])],
+    thinking: { type: 'adaptive', display: 'omitted' },
     tools: [{ name: 'lookup', description: 'Search the local index', input_schema: parameters },
       { name: 'no_args', input_schema: { type: 'object' } }],
   })

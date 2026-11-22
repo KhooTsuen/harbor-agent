@@ -14,6 +14,7 @@ function nativeStreamFor(chatPath) {
 function bindNativeMessage(result, message) {
   require('./llm-responses-replay.cjs').bindResponseMessage(result, message)
   require('./llm-gemini.cjs').bindGeminiMessage(result, message)
+  require('./llm-anthropic.cjs').bindAnthropicMessage(result, message)
   return message
 }
 

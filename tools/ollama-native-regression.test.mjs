@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import ollama from '../electron/core/llm-ollama.cjs'
 
-const { chatOllamaStream, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog } = ollama
+const { chatOllamaStream, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaModelDetails } = ollama
 const options = {
   baseUrl: 'https://relay.invalid/gateway/', chatPath: '/tenant/api/chat',
   apiKey: 'offline-test-secret', model: 'qwen3:8b', messages: [{ role: 'user', content: '你好' }],
@@ -194,7 +194,7 @@ test('拒绝重定向并保留 HTTP 错误状态，只报告已知的错误体�
     { status: 500 })
 })
 
-test('真实 fetch 不会向重定向目标发送 GET 或聊天内容', async (t) => {
+test('真实 fetch 不会向重定向目标发送模型清单、聊天或详情请求', async (t) => {
   const received = []
   const server = createServer((request, response) => {
     received.push(request.url)
@@ -208,7 +208,8 @@ test('真实 fetch 不会向重定向目标发送 GET 或聊天内容', async (t
   const { url, ...init } = ollamaModelsRequest(baseUrl, '/api/chat', options.apiKey)
   await assert.rejects(fetch(url, init), /fetch failed/)
   await assert.rejects(chatOllamaStream({ ...options, baseUrl, chatPath: '/api/chat' }), /fetch failed/)
-  assert.deepEqual(received, ['/api/tags', '/api/chat'])
+  assert.equal(await ollamaModelDetails({ ...options, baseUrl, chatPath: '/api/chat' }), undefined)
+  assert.deepEqual(received, ['/api/tags', '/api/chat', '/api/show'])
 })
 
 test('设置独立的 NDJSON 行与响应总量上限', async () => {

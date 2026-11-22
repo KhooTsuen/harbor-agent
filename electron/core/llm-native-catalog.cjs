@@ -2,6 +2,26 @@ const { buildUrl } = require('./llm-body.cjs')
 const { isAnthropicPath } = require('./llm-anthropic-body.cjs')
 const { parseModelCatalog } = require('./model-list-metadata.cjs')
 
+const OLLAMA_DETAIL_LIMIT = 32
+const OLLAMA_DETAIL_WORKERS = 4
+
+async function enrichOllamaCatalog(entries, options, http, signal, loadDetails) {
+  const detailSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+  const selected = entries.slice(0, OLLAMA_DETAIL_LIMIT)
+  let next = 0
+  await Promise.all(Array.from({ length: OLLAMA_DETAIL_WORKERS }, async () => {
+    while (!detailSignal.aborted && next < selected.length) {
+      const entry = selected[next++]
+      try {
+        Object.assign(entry, await loadDetails({ ...options, model: entry.id, signal: detailSignal, fetchImpl: http.fetch }))
+      } catch (error) {
+        if (!detailSignal.aborted) throw error
+      }
+    }
+  }))
+  signal.throwIfAborted()
+}
+
 function nativeCatalog({ baseUrl, chatPath, apiKey }) {
   if (isAnthropicPath(chatPath)) {
     const path = chatPath.replace(/\/messages$/, '/models')
@@ -32,6 +52,7 @@ function nativeCatalog({ baseUrl, chatPath, apiKey }) {
     request: () => ollama.ollamaModelsRequest(baseUrl, chatPath, apiKey),
     parse: ollama.parseOllamaCatalog,
     next: () => undefined,
+    enrich: (entries, http, signal) => enrichOllamaCatalog(entries, { baseUrl, chatPath, apiKey }, http, signal, ollama.ollamaModelDetails),
   }
   return null
 }
@@ -57,6 +78,7 @@ async function listNativeModels(native, http, signal) {
     }
     const next = native.next(raw)
     if (!next) {
+      if (native.enrich) await native.enrich(entries, http, signal)
       const merged = parseModelCatalog(entries)
       if (merged.models.length) return { ok: /** @type {const} */ (true), ...merged }
       return { ok: /** @type {const} */ (false), error: '服务返回的模型列表是空的' }

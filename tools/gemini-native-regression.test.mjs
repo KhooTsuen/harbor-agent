@@ -135,6 +135,95 @@ test('并行调用保留 ID、签名、原生 Part 顺序以及仅本地使用�
   }
 })
 
+test('重组交错的 Gemini 函数分片，保留首见顺序、签名和原生 ID', async () => {
+  const part = (functionCall, thoughtSignature) => ({ functionCall, ...(thoughtSignature ? { thoughtSignature } : {}) })
+  const a = { id: 'a', name: 'lookup' }
+  const b = { id: 'b', name: 'lookup' }
+  const notified = []
+  const result = await chatGeminiStream({ ...options, onToolCalls: (calls) => notified.push(calls), fetchImpl: fetchSse(
+    candidate([{ text: '开始' }, part({ ...a, willContinue: true, partialArgs: [
+      { jsonPath: '$.places[0].city', stringValue: 'San ', willContinue: true },
+      { jsonPath: '$.places[1].city', stringValue: '上海' },
+    ] }, 'first-signature')]),
+    candidate([part({ ...b, willContinue: true, partialArgs: [{ jsonPath: '$.n', numberValue: 0 }] })]),
+    candidate([part({ id: 'b', partialArgs: [{ jsonPath: '$.enabled', boolValue: false }] }, 'second-signature')]),
+    candidate([part({ id: 'a', partialArgs: [
+      { jsonPath: `$['places'][0]["city"]`, stringValue: 'Francisco' },
+      { jsonPath: `$['a.b']`, nullValue: 'NULL_VALUE' },
+    ] })], 'STOP'),
+  ) })
+  const expected = [{ places: [{ city: 'San Francisco' }, { city: '上海' }], 'a.b': null }, { n: 0, enabled: false }]
+  assert.equal(result.finishReason, 'tool_calls')
+  assert.deepEqual(result.toolCalls.map(({ id, name, arguments: args }) => [id, name, JSON.parse(args)]),
+    [['a', 'lookup', expected[0]], ['b', 'lookup', expected[1]]])
+  assert.deepEqual(notified, [result.toolCalls])
+  assert.doesNotMatch(JSON.stringify(result), /signature/)
+  const message = bindGeminiMessage(result, assistant(result))
+  const replies = ['b', 'a'].map((id) => ({ role: 'tool', tool_call_id: id, content: 'null' }))
+  const followup = { ...options, provider: { id: 'provider' }, messages: [user, message, ...replies] }
+  const { contents } = buildGeminiBody({ ...followup, provider: undefined })
+  // Compare the outbound JSON, including its opaque Part fields and the response pairing.
+  assert.deepEqual(JSON.parse(JSON.stringify(contents.slice(1))), [{ role: 'model', parts: [
+    { text: '开始' }, part({ ...a, args: expected[0] }, 'first-signature'), part({ ...b, args: expected[1] }, 'second-signature'),
+  ] }, { role: 'user', parts: [
+    { functionResponse: { ...a, response: { result: null } } },
+    { functionResponse: { ...b, response: { result: null } } },
+  ] }])
+  assert.doesNotMatch(JSON.stringify(buildGeminiBody(followup)), /signature/)
+})
+
+test('无 ID 分片可以串行续接，但有歧义的分片不能执行', async () => {
+  const part = (functionCall) => ({ functionCall })
+  const start = part({ name: 'lookup', willContinue: true })
+  const end = part({ partialArgs: [{ jsonPath: '$.value', stringValue: 'ok' }] })
+  const result = await chatGeminiStream({ ...options, fetchImpl: fetchSse(candidate([start, end, start, end], 'STOP')) })
+  assert.equal(new Set(result.toolCalls.map(({ id }) => id)).size, 2)
+  assert.deepEqual(result.toolCalls.map(({ arguments: args }) => JSON.parse(args)), [{ value: 'ok' }, { value: 'ok' }])
+  const message = bindGeminiMessage(result, assistant(result))
+  const replies = result.toolCalls.map(({ id }) => ({ role: 'tool', tool_call_id: id, content: 'null' }))
+  const { contents } = buildGeminiBody({ ...options, messages: [user, message, ...replies] })
+  assert.equal(contents[1].parts[0].functionCall.id, undefined)
+  assert.equal(contents[2].parts[0].functionResponse.id, undefined)
+  await assert.rejects(chatGeminiStream({ ...options, fetchImpl: fetchSse(candidate([
+    part({ ...start.functionCall, id: 'a' }), part({ ...start.functionCall, id: 'b' }), end,
+  ], 'STOP')), onToolCalls: () => assert.fail('不能交付归属不明的分片') }), /参数不完整或无效/)
+})
+
+test('只有所有调用和参数都完成且收到 STOP 后才交付分片调用', async () => {
+  const start = { functionCall: { name: 'lookup', id: 'a', willContinue: true,
+    partialArgs: [{ jsonPath: '$.value', stringValue: 'a', willContinue: true }] } }
+  const end = { functionCall: { id: 'a', partialArgs: [{ jsonPath: '$.value', stringValue: 'b' }] } }
+  const good = { functionCall: { name: 'lookup', id: 'b', args: {} } }
+  const onToolCalls = () => assert.fail('不能交付异常或未完成的调用')
+  const stream = (...events) => chatGeminiStream({ ...options, fetchImpl: fetchSse(...events), onToolCalls })
+  await assert.rejects(stream(candidate([good, start], 'STOP')), /参数不完整或无效/)
+  await assert.rejects(stream(candidate([start, { functionCall: { id: 'a' } }], 'STOP')), /参数不完整或无效/)
+  await assert.rejects(stream(candidate([start]), candidate([end])), /截断/)
+  await assert.rejects(chatGeminiStream({ ...options, onToolCalls,
+    fetchImpl: async () => new Response(frame(candidate([start, end])) + 'data: [DONE]\r\n\r\n'),
+  }), /没有返回任何内容/)
+  await assert.rejects(stream(candidate([start]), { candidates: [{ index: 1, content: { parts: [end] } }] },
+    candidate([], 'STOP')), /参数不完整或无效/)
+  const length = await stream(candidate([good, start], 'MAX_TOKENS'))
+  assert.deepEqual([length.finishReason, length.toolCalls], ['length', []])
+  await assert.rejects(stream(candidate([start, end], 'STOP'), { error: { code: 503 } }), { status: 503 })
+  await assert.rejects(stream(candidate([start, end, end], 'STOP')), /参数不完整或无效/)
+
+  for (const partialArgs of [
+    [{ jsonPath: '$.*', numberValue: 1 }],
+    [{ jsonPath: '$.value[999999]', numberValue: 1 }],
+    [{ jsonPath: '$.value', stringValue: 'x', boolValue: false }],
+    [{ jsonPath: '$.value', numberValue: 1 }, { jsonPath: '$.value.nested', numberValue: 2 }],
+  ]) {
+    await assert.rejects(stream(candidate([{ functionCall: { name: 'lookup', partialArgs } }], 'STOP')), /参数不完整或无效/)
+  }
+  const big = '界'.repeat(180_000)
+  const args = (id) => ({ functionCall: { id, name: 'lookup', args: { big } } })
+  const fragment = (id) => ({ functionCall: { id, name: 'lookup', partialArgs: [{ jsonPath: '$.big', stringValue: big }] } })
+  await assert.rejects(stream(candidate([args('x')]), candidate([args('y')], 'STOP')), /参数超过总上限/)
+  await assert.rejects(stream(candidate([fragment('x')]), candidate([fragment('y')], 'STOP')), /参数超过总上限/)
+})
+
 test('多步工具请求重放每个已绑定回合，旧历史的孤立结果转为普通文本', async () => {
   const results = []
   const history = [user]

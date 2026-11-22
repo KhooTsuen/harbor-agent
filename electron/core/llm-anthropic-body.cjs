@@ -1,4 +1,6 @@
 /** Convert Harbor's Chat history to an Anthropic Messages request. */
+const { anthropicReplayScope, replayAnthropicTurn } = require('./llm-anthropic-replay.cjs')
+
 const DEFAULT_MAX_TOKENS = 4096
 const ROLES = new Set(['system', 'developer', 'user', 'assistant', 'tool'])
 
@@ -109,9 +111,10 @@ function pairToolTurns(assistant, user, usedIds) {
     if (!matched.has(result.id)) continue
     result.block = { type: 'tool_result', tool_use_id: result.id, content: result.content }
   }
+  return results
 }
 
-function convertMessages(messages) {
+function convertMessages(messages, replayScope) {
   if (!Array.isArray(messages)) fail('messages', '需要 Chat 消息数组')
   const system = []
   const turns = []
@@ -139,17 +142,20 @@ function convertMessages(messages) {
     const turnRole = role === 'tool' ? 'user' : role
     const previous = turns.at(-1)
     if (previous?.role === turnRole) {
+      previous.message = undefined // A merged assistant turn no longer matches a single response snapshot.
       for (const item of items) previous.items.push(item)
     } else {
-      turns.push({ role: turnRole, items })
+      turns.push({ role: turnRole, items, message: role === 'assistant' ? message : undefined })
     }
   }
 
   const usedIds = new Set()
   const converted = turns.map(({ role, items }, index) => {
     if (role === 'assistant') {
-      pairToolTurns(turns[index], turns[index + 1], usedIds)
-      return { role, content: items.map((item) => item.block) }
+      const results = pairToolTurns(turns[index], turns[index + 1], usedIds)
+      const message = turns[index].message
+      const replay = message && replayScope && replayAnthropicTurn(message, replayScope, items.filter((item) => item.call), results)
+      return { role, content: replay || items.map((item) => item.block) }
     }
     // All protocol results must sit at the front of the merged user turn.
     const results = []
@@ -179,14 +185,27 @@ function convertTools(tools) {
   })
 }
 
+function thinkingConfig(provider, maxTokens) {
+  const config = provider?.extraBody?.thinking
+  if (!record(config)) return undefined
+  const { type, budget_tokens, display } = config
+  const shown = { display: display === 'summarized' ? 'summarized' : 'omitted' }
+  if (type === 'adaptive') return { type, ...shown }
+  if (type === 'enabled' && Number.isSafeInteger(budget_tokens) && budget_tokens >= 1024 && budget_tokens < maxTokens) {
+    return { type, budget_tokens, ...shown }
+  }
+}
+
 function buildAnthropicBody(options) {
   const { model, messages, tools = [], maxTokens } = options
   if (typeof model !== 'string' || !model.trim()) fail('model', '需要模型名称')
-  const converted = convertMessages(messages)
-  const definitions = convertTools(tools)
   // Harbor's zero budget means unlimited. Messages requires a maximum, so use its local default.
-  const body = { model, messages: converted.messages,
-    max_tokens: Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS, stream: true }
+  const max_tokens = Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS
+  const thinking = thinkingConfig(options.provider, max_tokens)
+  const converted = convertMessages(messages, anthropicReplayScope(options, thinking))
+  const definitions = convertTools(tools)
+  const body = { model, messages: converted.messages, max_tokens, stream: true }
+  if (thinking) body.thinking = thinking
   if (converted.system.length > 0) body.system = converted.system
   if (definitions.length > 0) body.tools = definitions
   // Chat sampling defaults are not portable to newer Claude models. Keep the wire fields explicit.

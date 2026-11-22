@@ -204,6 +204,7 @@ try {
   }
   const provider = { id: 'desktop-local', name: 'Desktop Local', kind: 'openai', chatPath, baseUrl: `http://127.0.0.1:${upstream}${basePath}`, models: ['desktop-default', 'desktop-selected'], enabled: true }
   if (fixture) provider.modelCapabilities = { 'desktop-selected': { vision: true } }
+  if (mode === 'anthropic') provider.extraBody = { thinking: { type: 'adaptive' } }
   if (!fixture?.keyless) provider.credentialRef = 'fixture:desktop'
   await writeFile(join(data, 'config.json'), JSON.stringify({ version: 3, general: { workdir: workspace, onboarded: true, onboardingDismissed: true, minimizeToTray: false, autoTitle: false }, providers: [provider], assistant: { model: 'desktop-default', planFirst: false, clarifyFirst: false, verifyAfterEdit: false, scaleFirst: false }, tools: { permission: 'ask', fileScope: 'workspace' }, security: { network: { mode: 'deny' } }, fallback: { enabled: false, attempts: 0 }, router: { enabled: false } }), { flag: 'wx' })
   if (provider.credentialRef) await writeFile(join(data, 'credentials.json'), JSON.stringify({ version: 1, backend: 'plain', entries: { [provider.credentialRef]: { value: 'not-a-real-credential' } } }), { flag: 'wx' })

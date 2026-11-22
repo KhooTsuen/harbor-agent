@@ -1,7 +1,7 @@
 /** Gemini Developer API streamGenerateContent via SSE. */
-const { randomUUID } = require('node:crypto')
 const { createSseTransport, abortError } = require('./llm-stream-sse.cjs')
-const { buildGeminiBody, isObject, isFunctionName } = require('./llm-gemini-body.cjs')
+const { buildGeminiBody, isObject } = require('./llm-gemini-body.cjs')
+const { createGeminiCalls } = require('./llm-gemini-fragments.cjs')
 const { geminiChatUrl, isGeminiPath, geminiModelsRequest, parseGeminiCatalog } = require('./llm-gemini-request.cjs')
 const { rememberGeminiTurn, bindGeminiMessage } = require('./llm-gemini-replay.cjs')
 
@@ -12,7 +12,7 @@ const FILTERED = new Set(['SAFETY', 'RECITATION', 'LANGUAGE', 'BLOCKLIST', 'PROH
 const MAX_REPLAY_BYTES = 1024 * 1024
 
 function createGeminiResult(options, reportUsage, startedAt) {
-  const counts = {}, calls = [], ids = new Set(), parts = []
+  const counts = {}, calls = createGeminiCalls(), parts = []
   let content = '', reasoning = '', ttftMs = null, usage = null, stopReason = null, done = false, replayBytes = 0
   const touch = () => { ttftMs ??= Date.now() - startedAt }
 
@@ -37,22 +37,13 @@ function createGeminiResult(options, reportUsage, startedAt) {
     reportUsage(usage)
   }
 
-  function collectCall(call) {
-    if (!isFunctionName(call?.name) || (call.args !== undefined && !isObject(call.args)) ||
-        (call.id !== undefined && (typeof call.id !== 'string' || !call.id)) ||
-        call.willContinue === true || call.partialArgs?.length) {
-      throw new Error('Gemini 函数调用参数不完整或无效')
-    }
-    const id = call.id ?? `gemini_${randomUUID()}`
-    if (ids.has(id)) throw new Error('Gemini 函数调用 ID 重复')
-    ids.add(id)
-    calls.push({ id, name: call.name, arguments: JSON.stringify(call.args ?? {}) })
-    touch()
-  }
-
   function consumePart(part) {
     if (!isObject(part)) throw new Error('Gemini 内容部件格式无效')
-    if (part.functionCall !== undefined) collectCall(part.functionCall)
+    let replayPart = part
+    if (part.functionCall !== undefined) {
+      replayPart = calls.collect(part)
+      touch()
+    }
     if (typeof part.text === 'string' && part.text) {
       touch()
       if (part.thought === true) {
@@ -64,7 +55,7 @@ function createGeminiResult(options, reportUsage, startedAt) {
       }
     }
     replayBytes += Buffer.byteLength(JSON.stringify(part))
-    if (replayBytes <= MAX_REPLAY_BYTES) parts.push(part)
+    if (replayPart && replayBytes <= MAX_REPLAY_BYTES) parts.push(replayPart)
   }
 
   function dispatch(data, eventName) {
@@ -110,7 +101,7 @@ function createGeminiResult(options, reportUsage, startedAt) {
     if (options.signal?.aborted) throw abortError()
     const sawDone = done || stopReason !== null
     // An EOF or length/safety cutoff never authorizes a pending tool call.
-    const toolCalls = stopReason === 'STOP' ? calls : []
+    const toolCalls = stopReason === 'STOP' ? calls.finish() : []
     let finishReason = null
     if (toolCalls.length) finishReason = 'tool_calls'
     else if (stopReason === 'MAX_TOKENS') finishReason = 'length'
