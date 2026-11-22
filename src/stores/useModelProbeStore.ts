@@ -4,6 +4,7 @@ import { probeProviderModel } from '@/lib/providerProbeApi'
 import type { ModelProbeResult, ProviderConfig } from '@/types/backend'
 import { isNonChatModel, isLocalModelEndpoint } from '@/lib/providerModelMetadata'
 import {
+  clearRuntimeSamples,
   loadModelProbeCache,
   probeScopeOf,
   saveModelProbeCache,
@@ -133,7 +134,7 @@ export const useModelProbeStore = create<ModelProbeState>((set, get) => {
         current && scopeOf(current, of(id).revision) === scope
       const changed = { ok: false, error: '服务商设置已变化，请重新拉取' } as const
       let pulled: string[]
-      update(id, { pulling: true, message: undefined })
+      update(id, { catalog: clearRuntimeSamples(initial.catalog), pulling: true, message: undefined })
       try {
         const result = await listProviderModels(id)
         if (!matches(configuredProvider(id))) return changed

@@ -40,6 +40,7 @@ function parseOllamaCatalog(raw) {
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonblank = (value) => typeof value === 'string' && Boolean(value.trim())
 
+/** @param {{baseUrl: string, chatPath?: string, apiKey?: string, model: string}} options */
 function ollamaShowRequest({ baseUrl, chatPath = '/api/chat', apiKey, model }) {
   if (!nonblank(model)) throw new TypeError('Ollama 需要模型名称')
   return {
@@ -47,6 +48,37 @@ function ollamaShowRequest({ baseUrl, chatPath = '/api/chat', apiKey, model }) {
     headers: { ...headersFor(apiKey, 'application/json'), 'Content-Type': 'application/json' },
     body: JSON.stringify({ model }),
   }
+}
+
+/** @param {{baseUrl: string, chatPath?: string, apiKey?: string}} options */
+function ollamaPsRequest({ baseUrl, chatPath = '/api/chat', apiKey }) {
+  return {
+    url: ollamaUrl(baseUrl, chatPath, 'ps'), method: 'GET', redirect: /** @type {const} */ ('error'),
+    headers: headersFor(apiKey, 'application/json'),
+  }
+}
+
+/** 只匹配原样 ID；不补标签、不按 digest 合并。缺失或冲突的重复行保持未知。 */
+function parseOllamaRunningContexts(raw) {
+  /** @type {Map<string, number | undefined>} */
+  const contexts = new Map()
+  if (!isObject(raw) || Object.hasOwn(raw, 'error') || !Array.isArray(raw.models)) return contexts
+  const modelId = (value) => nonblank(value) && value === value.trim() ? value : undefined
+  for (const row of raw.models) {
+    if (!isObject(row)) continue
+    const model = modelId(row.model), name = modelId(row.name)
+    if (model && name && model !== name) {
+      contexts.set(model, undefined)
+      contexts.set(name, undefined)
+      continue
+    }
+    const id = row.model == null ? name : model
+    if (!id) continue
+    const value = row.context_length
+    const length = Number.isSafeInteger(value) && value > 0 ? value : undefined
+    contexts.set(id, !contexts.has(id) || contexts.get(id) === length ? length : undefined)
+  }
+  return contexts
 }
 
 /** @returns {import('./model-list-metadata.cjs').ModelMetadata | undefined} */
@@ -208,4 +240,5 @@ function ollamaChatRequest(options) {
 module.exports = {
   isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaChatRequest,
   ollamaShowRequest, parseOllamaModelDetails, isObject, nonblank,
+  ollamaPsRequest, parseOllamaRunningContexts,
 }

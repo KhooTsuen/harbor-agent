@@ -15,6 +15,13 @@ export const providerModelMetadataSchema = z.object({
   streaming: z.boolean().optional().catch(undefined),
   context_window: tokenLimit,
   max_output: tokenLimit,
+  ollama_runtime_context: z
+    .object({
+      context_length: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      sampled_at: z.number().int().positive().max(8_640_000_000_000_000),
+    })
+    .optional()
+    .catch(undefined),
 })
 
 export type ProviderModelMetadata = z.infer<typeof providerModelMetadataSchema>

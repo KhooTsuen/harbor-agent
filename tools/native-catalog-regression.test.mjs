@@ -51,12 +51,15 @@ test('Ollama 原生清单与聊天仅对明确回环地址启用无密钥模式'
   const { requests, result } = await list(options, [
     { models: [{ model: 'tiny:latest' }] },
     { capabilities: ['completion', 'tools', 'vision'], model_info: { 'general.architecture': 'tiny', 'tiny.context_length': 4096 } },
+    { models: [{ model: 'tiny:latest', context_length: 2048 }] },
   ])
   assert.deepEqual(result.models, ['tiny:latest'])
   assert.equal(result.ok, true)
   assert.equal(result.metadata?.['tiny:latest']?.context_window, 4096)
   assert.equal(result.metadata?.['tiny:latest']?.vision, true)
+  assert.equal(result.metadata?.['tiny:latest']?.ollama_runtime_context?.context_length, 2048)
   assert.equal(requests[1].url.pathname, '/api/show')
+  assert.equal(requests[2].url.pathname, '/api/ps')
   assert.equal(requests[0].url.pathname, '/api/tags')
   assert.equal(requests[0].headers.Authorization, undefined)
   assert.equal(kinds.canHttp(options, () => false), true)

@@ -25,6 +25,7 @@ export function ModelContextBudget({ row }: { row: CapabilityRowData }) {
     row.providerKind !== 'codex-cli' &&
     /^\/(?:[\w.~-]+\/)*api\/chat$/.test(path) &&
     !path.split('/').some((segment) => segment === '.' || segment === '..')
+  const runtime = row.metadata?.ollama_runtime_context
   const budgetSource = fromWindow
     ? source === 'override'
       ? '按手填窗口计算'
@@ -51,7 +52,22 @@ export function ModelContextBudget({ row }: { row: CapabilityRowData }) {
         已知窗口时取窗口的
         80%（向下取整），且不超过已设置的全局上限；服务商声明和官方参考不参与计算。
       </p>
-      {ollama ? <p>Ollama num_ctx：未读取（服务端运行值未确认）</p> : null}
+      {ollama ? (
+        <p>
+          Ollama 运行上下文：
+          {runtime ? (
+            <>
+              {tokenFormat.format(runtime.context_length)} tokens（采样于{' '}
+              <time dateTime={new Date(runtime.sampled_at).toISOString()}>
+                {new Date(runtime.sampled_at).toLocaleString('zh-CN')}
+              </time>
+              ，非实时）
+            </>
+          ) : (
+            '未知（未取得已加载模型的运行快照）'
+          )}
+        </p>
+      ) : null}
     </div>
   )
 }

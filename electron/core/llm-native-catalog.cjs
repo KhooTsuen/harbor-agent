@@ -52,7 +52,14 @@ function nativeCatalog({ baseUrl, chatPath, apiKey }) {
     request: () => ollama.ollamaModelsRequest(baseUrl, chatPath, apiKey),
     parse: ollama.parseOllamaCatalog,
     next: () => undefined,
-    enrich: (entries, http, signal) => enrichOllamaCatalog(entries, { baseUrl, chatPath, apiKey }, http, signal, ollama.ollamaModelDetails),
+    async enrich(entries, http, signal) {
+      const options = { baseUrl, chatPath, apiKey }
+      const [, sample] = await Promise.all([
+        enrichOllamaCatalog(entries, options, http, signal, ollama.ollamaModelDetails),
+        ollama.ollamaRunningContexts({ ...options, signal, fetchImpl: http.fetch }),
+      ])
+      return sample
+    },
   }
   return null
 }
@@ -78,8 +85,17 @@ async function listNativeModels(native, http, signal) {
     }
     const next = native.next(raw)
     if (!next) {
-      if (native.enrich) await native.enrich(entries, http, signal)
+      const sample = native.enrich && entries.length ? await native.enrich(entries, http, signal) : undefined
       const merged = parseModelCatalog(entries)
+      if (sample) {
+        for (const id of merged.models) {
+          const length = sample.contexts.get(id)
+          if (length === undefined || id === 'prototype' || Object.hasOwn(Object.prototype, id)) continue
+          const metadata = merged.metadata ??= {}
+          const entry = metadata[id] ??= {}
+          entry.ollama_runtime_context = { context_length: length, sampled_at: sample.sampledAt }
+        }
+      }
       if (merged.models.length) return { ok: /** @type {const} */ (true), ...merged }
       return { ok: /** @type {const} */ (false), error: '服务返回的模型列表是空的' }
     }

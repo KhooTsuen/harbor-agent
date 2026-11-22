@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import type { ModelCapabilityInfo, ProviderCapabilityMatrix, ProviderConfig } from '@/types/backend'
+import { parseProviderModelList } from '@/lib/providerModelMetadata'
 import { ModelContextBudget } from '../ModelContextBudget'
 import type { CapabilityRowData } from '../modelCapabilityDisplay'
 
@@ -63,16 +64,43 @@ it.each([
   expect(text).not.toContain('1,050,000')
 })
 
-it('Ollama 模型声明窗口不是 num_ctx，原生端点只显示未读取', () => {
+it('Ollama 模型声明窗口不会填充未知的运行值', () => {
   state.config = { context: { baseTokens: 0 } }
   const { row } = matrixRow('qwen3')
   const data = { ...row, metadata: { context_window: 131_072 } }
   const text = renderBudget({ ...data, chatPath: '/gateway/ollama/api/chat' })
   expect(text).toContain('Harbor 基础上下文预算：16,384 tokens')
-  expect(text).toContain('Ollama num_ctx：未读取（服务端运行值未确认）')
+  expect(text).toContain('Ollama 运行上下文：未知（未取得已加载模型的运行快照）')
   expect(text).not.toContain('131,072')
   expect(renderBudget({ ...data, chatPath: '/v1/chat/completions' })).not.toContain('Ollama')
   expect(renderBudget({ ...data, chatPath: '/../api/chat' })).not.toContain('Ollama')
+})
+
+it('独立渲染清单返回的运行值与采样时间，预算不受影响', () => {
+  state.config = { context: { baseTokens: 0 } }
+  const { row } = matrixRow('qwen3')
+  const sampledAt = new Date('2026-01-01T08:30:00Z')
+  const runtime = { context_length: 4096, sampled_at: sampledAt.getTime() }
+  const list = (sample: unknown) =>
+    parseProviderModelList({
+      ok: true,
+      models: [row.model],
+      metadata: { [row.model]: { context_window: 131_072, ollama_runtime_context: sample } },
+    })
+  const metadata = list(runtime).metadata?.[row.model]
+  expect(metadata).toEqual({ context_window: 131_072, ollama_runtime_context: runtime })
+  const text = renderBudget({ ...row, metadata, chatPath: '/api/chat' })
+  expect(text).toContain('Harbor 基础上下文预算：16,384 tokens')
+  expect(text).toContain('Ollama 运行上下文：4,096 tokens（采样于')
+  expect(text).toContain(sampledAt.toLocaleString('zh-CN'))
+  expect(text).toContain('非实时')
+  for (const sample of [
+    { context_length: '4096', sampled_at: runtime.sampled_at },
+    { context_length: 4096 },
+    { context_length: 4096, sampled_at: Number.MAX_SAFE_INTEGER },
+  ]) {
+    expect(list(sample).metadata?.[row.model]?.ollama_runtime_context).toBeUndefined()
+  }
 })
 
 it('没有读取全局配置时不把未知冒充默认值', () => {

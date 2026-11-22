@@ -140,6 +140,41 @@ describe('模型实测与声明的本地缓存', () => {
     ])
   })
 
+  it('Ollama 运行快照只留在本次内存，重拉失败也不恢复旧值', async () => {
+    const provider = { ...original, chatPath: '/api/chat' }
+    const first = await boot(provider)
+    const sample = { context_length: 1024, sampled_at: NOW }
+    mocks.list.mockResolvedValueOnce({
+      ok: true,
+      models: ['vector'],
+      metadata: {
+        vector: { kind: 'embedding', context_window: 4096, ollama_runtime_context: sample },
+      },
+    })
+    await first.store().pull(provider.id)
+    expect(first.view().metadata?.get('vector')?.ollama_runtime_context).toEqual(sample)
+    const disk = localStorage.getItem(MODEL_PROBE_CACHE_KEY)!
+    expect(disk).not.toMatch(/ollama_runtime_context|sampled_at/)
+    expect(mocks.probe).not.toHaveBeenCalled()
+
+    mocks.list.mockRejectedValueOnce(new Error('网络异常'))
+    const pending = first.store().pull(provider.id)
+    expect(first.view().metadata?.get('vector')).toEqual({
+      kind: 'embedding',
+      context_window: 4096,
+    })
+    await expect(pending).resolves.toMatchObject({ ok: false })
+    expect(first.view().metadata?.get('vector')?.ollama_runtime_context).toBeUndefined()
+
+    const envelope = JSON.parse(disk)
+    envelope.providers[0].catalog.models[0][1].ollama_runtime_context = sample
+    localStorage.setItem(MODEL_PROBE_CACHE_KEY, JSON.stringify(envelope))
+    expect((await boot(provider)).view().metadata?.get('vector')).toEqual({
+      kind: 'embedding',
+      context_window: 4096,
+    })
+  })
+
   it.each([false, true])(
     '配置不匹配持久失效（重启后才检测到：%s），换回原配置也不会复活',
     async (duringRestart) => {
@@ -258,10 +293,8 @@ describe('模型实测与声明的本地缓存', () => {
     )
     saveModelProbeCache(cache, providers)
     const restored = loadModelProbeCache()
-    expect(restored.size).toBe(24)
-    expect(restored.has('p0')).toBe(false)
-    expect(restored.get('p24')?.entries.size).toBe(256)
-    expect(restored.get('p24')?.entries.has('m0')).toBe(false)
-    expect(restored.get('p24')?.entries.has('m259')).toBe(true)
+    expect([...restored.keys()]).toEqual(providers.slice(1).reverse().map(({ id }) => id))
+    const latest = [...(restored.get('p24')?.entries.keys() ?? [])]
+    expect(latest).toEqual(Array.from({ length: 256 }, (_, index) => `m${259 - index}`))
   })
 })

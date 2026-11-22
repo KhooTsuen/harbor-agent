@@ -20,6 +20,21 @@ export interface ProbeCatalog {
   models: ReadonlyMap<string, ProviderModelMetadata>
 }
 
+/** 新拉取开始时清理运行快照，保留之前取得的服务商声明。 */
+export function clearRuntimeSamples(catalog?: ProbeCatalog): ProbeCatalog | undefined {
+  if (!catalog || ![...catalog.models.values()].some((item) => item.ollama_runtime_context)) {
+    return catalog
+  }
+  const models = new Map(catalog.models)
+  for (const [model, item] of models) {
+    if (!item.ollama_runtime_context) continue
+    const { ollama_runtime_context, ...declared } = item
+    if (Object.values(declared).some((value) => value !== undefined)) models.set(model, declared)
+    else models.delete(model)
+  }
+  return { ...catalog, models }
+}
+
 export interface CachedProbes {
   revision: number
   entries: ReadonlyMap<string, ProbeEntry>
@@ -65,7 +80,9 @@ const catalogSchema = z.object({
   at: natural,
   models: z.array(z.unknown()).max(MAX_MODELS),
 })
-const catalogModel = z.tuple([key, providerModelMetadataSchema])
+// 运行值只属于本次内存快照，读写缓存都剥离。
+const cachedModelMetadata = providerModelMetadataSchema.omit({ ollama_runtime_context: true })
+const catalogModel = z.tuple([key, cachedModelMetadata])
 const providerSchema = z.object({
   id: key,
   revision: natural,

@@ -7,6 +7,7 @@ const { abortError } = require('./llm-stream-sse.cjs')
 const {
   ollamaChatRequest, isObject, nonblank, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog,
   ollamaShowRequest, parseOllamaModelDetails,
+  ollamaPsRequest, parseOllamaRunningContexts,
 } = require('./llm-ollama-body.cjs')
 
 const MAX_STREAM_BYTES = 16 * 1024 * 1024
@@ -207,15 +208,17 @@ async function chatOllamaStream(options, reportUsage = () => {}) {
   return state.finish()
 }
 
-const SHOW_TIMEOUT_MS = 3_000
-const MAX_SHOW_BYTES = 1024 * 1024
+const OPTIONAL_TIMEOUT_MS = 3_000
+const MAX_OPTIONAL_BYTES = 1024 * 1024
 
 /**
- * 查询一个模型的可选标准元数据。调用方取消时抛 AbortError，其他失败或无有效元数据时返回 undefined。
- * @param {{baseUrl: string, chatPath?: string, apiKey?: string, model: string, signal?: AbortSignal, fetchImpl?: typeof fetch}} options
- * @returns {Promise<import('./model-list-metadata.cjs').ModelMetadata | undefined>}
+ * 读取可选 Ollama 元数据。调用方取消时抛 AbortError，其他失败时返回 undefined。
+ * @param {ReturnType<typeof ollamaShowRequest> | ReturnType<typeof ollamaPsRequest>} request
+ * @param {AbortSignal | undefined} signal
+ * @param {typeof fetch} fetchImpl
+ * @returns {Promise<unknown>}
  */
-async function ollamaModelDetails({ baseUrl, chatPath, apiKey, model, signal, fetchImpl = http.fetch }) {
+async function readOptionalOllamaJson(request, signal, fetchImpl) {
   if (signal?.aborted) throw abortError()
   const controller = new AbortController()
   let offAbort = () => {}
@@ -225,12 +228,12 @@ async function ollamaModelDetails({ baseUrl, chatPath, apiKey, model, signal, fe
       controller.abort()
       resolve(undefined)
     }
-    timeout = setTimeout(stop, SHOW_TIMEOUT_MS)
+    timeout = setTimeout(stop, OPTIONAL_TIMEOUT_MS)
     offAbort = onAbort(signal, stop)
   })
 
   async function load() {
-    const { url, ...init } = ollamaShowRequest({ baseUrl, chatPath, apiKey, model })
+    const { url, ...init } = request
     const response = await fetchImpl(url, { ...init, signal: controller.signal })
     if (controller.signal.aborted || !response?.ok || response.redirected ||
         response.status >= 300 && response.status < 400) {
@@ -241,11 +244,11 @@ async function ollamaModelDetails({ baseUrl, chatPath, apiKey, model, signal, fe
     // fetch 注入不一定将请求信号传递到响应流，显式把信号绑定到流的读取。
     const body = response.body.pipeThrough(new globalThis.TransformStream(), { signal: controller.signal })
     const { buffer, truncated } = await http.readBufferLimited(new globalThis.Response(body, { headers: response.headers }), {
-      maxBytes: MAX_SHOW_BYTES, signal: controller.signal,
+      maxBytes: MAX_OPTIONAL_BYTES, signal: controller.signal,
     })
     if (truncated || controller.signal.aborted) return undefined
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
-    return parseOllamaModelDetails(JSON.parse(text))
+    return JSON.parse(text)
   }
 
   try {
@@ -259,4 +262,22 @@ async function ollamaModelDetails({ baseUrl, chatPath, apiKey, model, signal, fe
   }
 }
 
-module.exports = { chatOllamaStream, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaModelDetails }
+/** @param {{baseUrl: string, chatPath?: string, apiKey?: string, model: string, signal?: AbortSignal, fetchImpl?: typeof fetch}} options */
+async function ollamaModelDetails({ signal, fetchImpl = http.fetch, ...options }) {
+  if (signal?.aborted) throw abortError()
+  let request
+  try { request = ollamaShowRequest(options) } catch { return undefined }
+  return parseOllamaModelDetails(await readOptionalOllamaJson(request, signal, fetchImpl))
+}
+
+/** @param {{baseUrl: string, chatPath?: string, apiKey?: string, signal?: AbortSignal, fetchImpl?: typeof fetch}} options */
+async function ollamaRunningContexts({ signal, fetchImpl = http.fetch, ...options }) {
+  if (signal?.aborted) throw abortError()
+  let request
+  try { request = ollamaPsRequest(options) } catch { return undefined }
+  const raw = await readOptionalOllamaJson(request, signal, fetchImpl)
+  if (raw === undefined) return undefined
+  return { contexts: parseOllamaRunningContexts(raw), sampledAt: Date.now() }
+}
+
+module.exports = { chatOllamaStream, isOllamaPath, ollamaModelsRequest, parseOllamaCatalog, ollamaModelDetails, ollamaRunningContexts }

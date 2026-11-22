@@ -1,7 +1,7 @@
 /* 只投影模型清单中可识别的元数据，未知字段不输出。 */
 
 /** @typedef {'chat'|'embedding'|'rerank'|'image_generation'|'audio'|'other'} ModelKind */
-/** @typedef {{kind?: ModelKind, tool_call?: boolean, vision?: boolean, streaming?: boolean, context_window?: number, max_output?: number}} ModelMetadata */
+/** @typedef {{kind?: ModelKind, tool_call?: boolean, vision?: boolean, streaming?: boolean, context_window?: number, max_output?: number, ollama_runtime_context?: { context_length: number, sampled_at: number }}} ModelMetadata */
 
 /** @type {ModelKind[]} */
 const NON_CHAT_KINDS = ['embedding', 'rerank', 'image_generation', 'audio']
