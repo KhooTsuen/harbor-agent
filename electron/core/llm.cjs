@@ -5,6 +5,8 @@ const log = require('./log.cjs')
 const { onAbort } = require('./abort.cjs')
 const { createIdleGuard } = require('./llm-idle.cjs')
 const { buildUrl, buildChatBody } = require('./llm-body.cjs')
+const { isResponsesPath } = require('./llm-responses-body.cjs')
+const { chatResponsesStream } = require('./llm-responses.cjs')
 const plugins = require('./plugins.cjs')
 
 /** 从 SSE 的一行里取出 data 段 */
@@ -195,10 +197,7 @@ async function chatStreamImpl(options, reportUsage) {
           reportUsage(usage)
         }
 
-        /*
-         * ★ 上游可能在**正常流里发错误**（HTTP 200，data 却是 error）：OpenRouter
-         * 额度不够就发 {"error":{...}} —— 以前静默跳过，症状是回答空白且不报错。
-         */
+        /* 上游可能用 HTTP 200 的流式事件报告错误。 */
         if (chunk?.error) {
           const info = chunk.error
           const message =
@@ -273,7 +272,10 @@ async function chatStream(options) {
   const metrics = require('./token-metrics.cjs')
   let usage = null
   try {
-    const result = await chatStreamImpl(options, (reported) => { usage = reported ?? usage })
+    const report = (reported) => { usage = reported ?? usage }
+    const result = isResponsesPath(options.chatPath)
+      ? await chatResponsesStream({ ...options, strictToolNames: options.provider?.strictTools === true ? plugins.list().map((p) => p.name) : undefined }, report)
+      : await chatStreamImpl(options, report)
     metrics.autoLog(options, result, null)
     return result
   } catch (error) {

@@ -13,6 +13,7 @@ const task = require('./image-task.cjs')
 const http = require('./http.cjs')
 const redact = require('./redact.cjs')
 const { parseModelCatalog } = require('./model-list-metadata.cjs')
+const { isResponsesPath } = require('./llm-responses-body.cjs')
 
 /**
  * 测连接 / 拉模型清单 / 提交生图都不是流式请求，给个上限。
@@ -28,6 +29,15 @@ function withTimeout(signal, ms = PROBE_TIMEOUT_MS) {
 
 /** 非流式，用来测连接 */
 async function ping({ baseUrl, apiKey, chatPath, model, provider, signal }) {
+  if (isResponsesPath(chatPath)) {
+    const { chatResponsesStream } = require('./llm-responses.cjs')
+    const result = await chatResponsesStream({ baseUrl, apiKey, chatPath, model,
+      messages: [{ role: 'user', content: 'Reply with OK.' }], maxTokens: 256,
+      signal: withTimeout(signal), idleTimeoutMs: PROBE_TIMEOUT_MS }, () => {})
+    return result.sawDone && result.finishReason === 'stop' && result.content.trim()
+      ? { ok: true, model }
+      : { ok: false, error: 'Responses API 没有返回完整的文本回复' }
+  }
   const url = buildUrl(baseUrl, chatPath)
   const headers = { 'Content-Type': 'application/json' }
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`

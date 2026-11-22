@@ -258,7 +258,7 @@ async function runLoop(options) {
 
     /* ── 有工具调用：把 assistant 这条带 tool_calls 的消息存进历史 ── */
     life.mark('executing', traceKey(options))
-    messages.push({
+    messages.push(require('./llm-responses-replay.cjs').bindResponseMessage(result, {
       role: 'assistant',
       content: result.content || '',
       tool_calls: result.toolCalls.map((call) => ({
@@ -266,7 +266,7 @@ async function runLoop(options) {
         type: 'function',
         function: { name: call.name, arguments: call.arguments },
       })),
-    })
+    }))
 
     emit({ type: 'turn_end', turn: turn + 1, usage: totalUsage })
     /* 这一轮到此为止（还要接着调工具）：把它的正文与思考并进总账 */

@@ -34,6 +34,8 @@ test('provider:ping passes sanitized probe stream mode and shared provider/body 
     './llm-body.cjs': require('../electron/core/llm-body.cjs'),
     './image-task.cjs': {},
     './redact.cjs': {},
+    './model-list-metadata.cjs': require('../electron/core/model-list-metadata.cjs'),
+    './llm-responses-body.cjs': require('../electron/core/llm-responses-body.cjs'),
     './http.cjs': {
       fetch(url, options) {
         requests.push({ url, body: JSON.parse(options.body) })
@@ -50,6 +52,10 @@ test('provider:ping passes sanitized probe stream mode and shared provider/body 
     },
     '../core/llm.cjs': { ping },
     '../core/log.cjs': {},
+    'node:crypto': require('node:crypto'),
+    '../core/provider-kinds.cjs': require('../electron/core/provider-kinds.cjs'),
+    '../core/redact.cjs': require('../electron/core/redact.cjs'),
+    '../core/model-list-metadata.cjs': require('../electron/core/model-list-metadata.cjs'),
   })
   register({ ipcMain: { handle: (name, handler) => handlers.set(name, handler) } })
   const connect = handlers.get('provider:ping')

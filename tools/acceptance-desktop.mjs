@@ -9,11 +9,14 @@ import { Cdp } from './acceptance-cdp.mjs'
 import { NEW_CHAT, SEND } from './shot/ui-selectors.mjs'
 import { verifyCandidate } from '../scripts/portable-build-info.mjs'
 import { desktopIsolationArgs, runDesktopSelfTest } from './acceptance-desktop-launch.mjs'
+import { pasteFixtureImage, responsesInput, responsesSse } from './acceptance-desktop-responses.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const args = process.argv.slice(2)
 assert.equal(process.platform, 'win32')
-assert.equal(args.length, 1, 'Usage: node tools/acceptance-desktop.mjs <candidate-directory>')
+assert.ok(args.length === 1 || (args.length === 2 && args[1] === '--responses'), 'Usage: node tools/acceptance-desktop.mjs <candidate-directory> [--responses]')
+const useResponses = args[1] === '--responses'
+const chatPath = useResponses ? '/responses' : '/chat/completions'
 const base = await realpath(join(root, 'dist-portable', 'candidates'))
 const candidate = await realpath(resolve(args[0]))
 assert.equal(candidate, join(base, basename(candidate)))
@@ -52,6 +55,7 @@ async function listen(server) {
   return server.address().port
 }
 function sse(res, name, value, tool) {
+  if (useResponses) return responsesSse(res, name, value, tool)
   const send = (delta, finish_reason) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
   if (tool) {
@@ -63,16 +67,17 @@ function sse(res, name, value, tool) {
   res.end('data: [DONE]\n\n')
 }
 function mock(req, res) {
-  if (req.method !== 'POST' || !/^\/v1\/chat\/completions$/.test(req.url)) return res.writeHead(404).end()
+  if (req.method !== 'POST' || req.url !== `/v1${chatPath}`) return res.writeHead(404).end()
   let body = ''
   req.on('data', (part) => { body += part; if (body.length > 8_000_000) req.destroy() })
   req.on('end', () => {
     try {
       const input = JSON.parse(body)
-      const messages = input.messages ?? []
       const call = evidence.requests.filter((item) => item.phase === phase).length + 1
+      const wire = useResponses ? responsesInput(input, phase, call) : { input: input.messages ?? [] }
+      const messages = wire.input
       const serialized = JSON.stringify(messages)
-      evidence.requests.push({ phase, call, model: input.model, original: serialized.includes('HARBOR_DESKTOP_FIXTURE'), resumed: serialized.includes('继续刚才的任务') })
+      evidence.requests.push({ phase, call, model: input.model, original: serialized.includes('HARBOR_DESKTOP_FIXTURE'), resumed: serialized.includes('继续刚才的任务'), hasImage: wire.hasImage, returnedTool: wire.returnedTool })
       if (input.model !== 'desktop-selected') return res.writeHead(400).end('Fixture model was not selected')
       if (phase === 1 && call === 1) return sse(res, 'first', { path: 'first.txt', content: 'fixture-first\n' }, 'write_file')
       if (phase === 1 && !released) {
@@ -85,7 +90,8 @@ function mock(req, res) {
       if (phase === 2 && call === 1) return sse(res, 'second', { path: 'second.txt', content: 'fixture-second\n' }, 'write_file')
       if (phase === 2 && call === 2) return sse(res, 'verify', { path: 'second.txt' }, 'read_file')
       sse(res, 'done', 'HARBOR_DESKTOP_FIXTURE_DONE')
-    } catch {
+    } catch (error) {
+      console.error('Fixture request rejected:', error.message)
       res.writeHead(400).end('Malformed fixture request')
     }
   })
@@ -193,7 +199,7 @@ try {
   for (const base of [copy, join(copy, 'resources', 'app')]) {
     await writeFile(join(base, 'data-location.json'), pointer, { flag: 'wx' })
   }
-  const provider = { id: 'desktop-local', name: 'Desktop Local', kind: 'openai', baseUrl: `http://127.0.0.1:${upstream}/v1`, credentialRef: 'fixture:desktop', models: ['desktop-default', 'desktop-selected'], enabled: true }
+  const provider = { id: 'desktop-local', name: 'Desktop Local', kind: 'openai', chatPath, baseUrl: `http://127.0.0.1:${upstream}/v1`, credentialRef: 'fixture:desktop', models: ['desktop-default', 'desktop-selected'], enabled: true, ...(useResponses ? { modelCapabilities: { 'desktop-selected': { vision: true } } } : {}) }
   await writeFile(join(data, 'config.json'), JSON.stringify({ version: 3, general: { workdir: workspace, onboarded: true, onboardingDismissed: true, minimizeToTray: false, autoTitle: false }, providers: [provider], assistant: { model: 'desktop-default', planFirst: false, clarifyFirst: false, verifyAfterEdit: false, scaleFirst: false }, tools: { permission: 'ask', fileScope: 'workspace' }, security: { network: { mode: 'deny' } }, fallback: { enabled: false, attempts: 0 }, router: { enabled: false } }), { flag: 'wx' })
   await writeFile(join(data, 'credentials.json'), JSON.stringify({ version: 1, backend: 'plain', entries: { [provider.credentialRef]: { value: 'not-a-real-credential' } } }), { flag: 'wx' })
   stageOf('packaged self-test')
@@ -208,6 +214,10 @@ try {
   await click('selected model', ['desktop-selected'])
   await wait('selected label', () => evaluate('document.querySelector(\'button[aria-label="选择模型"]\')?.innerText.includes("desktop-selected")'))
   await wait('composer', () => evaluate(`(() => {const e = [...document.querySelectorAll('textarea')].find(x=>x.getClientRects().length && !x.disabled); if (!e) return false; e.focus(); return true})()`))
+  if (useResponses) {
+    assert.equal(await evaluate(pasteFixtureImage()), true)
+    await wait('pasted image preview', () => evaluate(`Boolean(document.querySelector('img[src^="data:image/"]'))`))
+  }
   await browser.cdp.send('Input.insertText', { text: 'HARBOR_DESKTOP_FIXTURE：本轮只分析，不修改。\n' + '项目资料。'.repeat(1900) })
   await wait('send message', () => evaluate(SEND))
   stageOf('approve first write & pause')
@@ -254,6 +264,10 @@ try {
   assert.deepEqual(final.changedFiles.map(({ path }) => path).sort(), [first, join(workspace, 'second.txt')].sort())
   const resumed = evidence.requests.find((item) => item.phase === 2)
   assert.ok(resumed?.original && resumed?.resumed)
+  if (useResponses) {
+    assert.equal(evidence.requests[0]?.hasImage, true)
+    assert.ok(evidence.requests.some((item) => item.returnedTool === 'verify'))
+  }
   evidence.steps.push({ phase: 2, taskId: final.id, sessionId: final.sessionId, status: final.status, firstMtimeNs: time, resumeCount: final.resumeCount, writes: 2 })
   assert.deepEqual(await stop(), { code: 0, signal: null })
   assert.equal(verifyCandidate(candidate), count)

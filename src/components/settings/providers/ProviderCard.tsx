@@ -151,6 +151,9 @@ export function ProviderCard({ provider }: ProviderCardProps) {
               placeholder="/chat/completions"
               spellCheck={false}
             />
+            <span className="mt-1 block text-2xs text-fg-tertiary">
+              OpenAI Responses API 使用 /responses，接口地址包含 /v1 时直接填写此路径。
+            </span>
           </label>
           <div className="min-w-0">
             <span className="mb-1 flex items-center gap-2 text-2xs text-fg-tertiary">
