@@ -10,6 +10,7 @@ const log = require('../core/log.cjs')
 const { canHttp, needsKey } = require('../core/provider-kinds.cjs')
 const { redact } = require('../core/redact.cjs')
 const { isNonChatModel } = require('../core/model-list-metadata.cjs')
+const CATALOG_VALID_MS = 24 * 60 * 60 * 1000
 
 function inspectAddress(baseUrl) {
   try {
@@ -72,11 +73,12 @@ function register({ ipcMain }) {
     try {
       const apiKey = config.providerKey(target)
       if (!apiKey && !address.loopback) return { ok: false, error: `${target.name} 还没填 API Key` }
-      const evidence = { scope: catalogScope(target, apiKey), nonChat: new Set() }
+      const evidence = { scope: catalogScope(target, apiKey), nonChat: new Set(), at: 0 }
       // 新刷新开始时清除旧证据，较早的并发返回不能覆盖较新的结果。
       catalogEvidence.set(target.id, evidence)
       const result = await llm.listModels({ baseUrl: target.baseUrl, chatPath: target.chatPath, apiKey })
       if (result.ok) {
+        evidence.at = Date.now()
         for (const [id, item] of Object.entries(result.metadata ?? {})) {
           if (isNonChatModel(item.kind)) evidence.nonChat.add(id)
         }
@@ -143,7 +145,8 @@ function register({ ipcMain }) {
       const apiKey = config.providerKey(target)
       if (!apiKey && !address.loopback) return fail('能力检测需要可用的 HTTP 接口地址和 API Key')
       const evidence = catalogEvidence.get(providerId)
-      if (evidence?.nonChat.has(model) && evidence.scope === catalogScope(target, apiKey)) {
+      const age = evidence ? Date.now() - evidence.at : Infinity
+      if (age >= 0 && age < CATALOG_VALID_MS && evidence?.nonChat.has(model) && evidence.scope === catalogScope(target, apiKey)) {
         return fail('模型清单标明这是非聊天模型，已跳过聊天能力检测')
       }
       const result = await probeModel({ provider: target, model, apiKey })

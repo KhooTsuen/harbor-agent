@@ -12,6 +12,8 @@ import {
   type CapabilityRowData,
 } from './modelCapabilityDisplay'
 
+import { ModelContextBudget } from './ModelContextBudget'
+
 const OTHER_PROBE_DIMS = ['connection', 'usage', 'listed'] as const
 
 export function CapabilityComparison({
@@ -21,7 +23,7 @@ export function CapabilityComparison({
   row: CapabilityRowData
   showProbe: boolean
 }) {
-  const { info, metadata, probe, stale } = row
+  const { info, metadata, probe, stale, staleProbe } = row
   const official = info?.officialReference
   const kindLabel = modelKindLabel(metadata?.kind)
   const nonChat = isNonChatModel(metadata)
@@ -65,6 +67,9 @@ export function CapabilityComparison({
           <p>
             实测状态 · {status}
             {probe && probe.at > 0 ? ` · ${new Date(probe.at).toLocaleString('zh-CN')}` : ''}
+            {!probe && staleProbe && staleProbe.at > 0
+              ? ` · 上次实测 ${new Date(staleProbe.at).toLocaleString('zh-CN')}`
+              : ''}
           </p>
           {diagnostic ? <p>实测失败原因：{diagnostic}</p> : null}
         </div>
@@ -130,6 +135,7 @@ export function CapabilityComparison({
           })}
         </tbody>
       </table>
+      <ModelContextBudget row={row} />
       {info?.presetNote ? (
         <p className="model-capability-break text-fg-secondary">预设依据：{info.presetNote}</p>
       ) : null}

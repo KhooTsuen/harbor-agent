@@ -1,24 +1,22 @@
 import { create } from 'zustand'
 import { listProviderModels } from '@/lib/providerApi'
 import { probeProviderModel } from '@/lib/providerProbeApi'
-import type { ModelProbeResult, ProviderConfig, ProviderModelMetadata } from '@/types/backend'
+import type { ModelProbeResult, ProviderConfig } from '@/types/backend'
 import { isNonChatModel, isLocalModelEndpoint } from '@/lib/providerModelMetadata'
+import {
+  loadModelProbeCache,
+  probeScopeOf,
+  saveModelProbeCache,
+  scopeOf,
+  type CachedProbes,
+  type ProbeCatalog,
+  type ProbeEntry,
+} from './modelProbeCache'
 import { useConfigStore } from './useConfigStore'
 
-const VALID_MS = 24 * 60 * 60 * 1000
+export { probeScopeOf } from './modelProbeCache'
 
-export function probeScopeOf(provider: ProviderConfig): string {
-  return JSON.stringify([
-    provider.id,
-    provider.kind ?? 'openai',
-    provider.baseUrl.trim().replace(/\/+$/, ''),
-    provider.chatPath || '/chat/completions',
-    provider.credentialRef ?? '',
-    provider.hasKey,
-    provider.enabled,
-    provider.streamUsage !== false && !provider.omitParams?.includes('stream_options'),
-  ])
-}
+const VALID_MS = 24 * 60 * 60 * 1000
 
 export function canProbeProvider(provider: ProviderConfig): boolean {
   return (
@@ -29,11 +27,6 @@ export function canProbeProvider(provider: ProviderConfig): boolean {
   )
 }
 
-interface ProbeEntry {
-  scope: string
-  result: ModelProbeResult
-}
-
 interface ProbeRun {
   scope: string
   total: number
@@ -42,10 +35,7 @@ interface ProbeRun {
   stopping: boolean
 }
 
-interface ProviderProbes {
-  revision: number
-  entries: ReadonlyMap<string, ProbeEntry>
-  catalog?: { scope: string; models: ReadonlyMap<string, ProviderModelMetadata> }
+interface ProviderProbes extends CachedProbes {
   pulling?: boolean
   run?: ProbeRun
   message?: string
@@ -53,12 +43,16 @@ interface ProviderProbes {
 
 const EMPTY: ProviderProbes = { revision: 0, entries: new Map() }
 
-function scopeOf(provider: ProviderConfig, revision: number): string {
-  return JSON.stringify([probeScopeOf(provider), revision])
+function isFresh(at: number, now: number): boolean {
+  return at <= now && now - at < VALID_MS
 }
 
 function isCurrent(entry: ProbeEntry, scope: string, now: number): boolean {
-  return entry.scope === scope && now - entry.result.at < VALID_MS
+  return entry.scope === scope && isFresh(entry.result.at, now)
+}
+
+function currentCatalog(catalog: ProbeCatalog | undefined, scope: string, now: number) {
+  return catalog?.scope === scope && isFresh(catalog.at, now) ? catalog.models : undefined
 }
 
 function isConclusive(result: ModelProbeResult): boolean {
@@ -69,21 +63,24 @@ function isConclusive(result: ModelProbeResult): boolean {
 export function modelProbeView(provider: ProviderConfig, state = EMPTY, now = Date.now()) {
   const scope = scopeOf(provider, state.revision)
   const probes = new Map<string, ModelProbeResult>()
-  const stale = new Set<string>()
+  const staleProbes = new Map<string, ModelProbeResult>()
   for (const model of provider.models) {
     const entry = state.entries.get(model)
     if (!entry) continue
     if (isCurrent(entry, scope, now)) probes.set(model, entry.result)
-    else stale.add(model)
+    else staleProbes.set(model, entry.result)
   }
   const run = state.run
   const progress = run && { ...run, stopping: run.stopping || run.scope !== scope }
-  const metadata = state.catalog?.scope === scope ? state.catalog.models : undefined
+  const metadata = currentCatalog(state.catalog, scope, now)
   return {
     probes,
-    stale,
+    stale: new Set(staleProbes.keys()),
+    staleProbes: staleProbes as ReadonlyMap<string, ModelProbeResult>,
     progress,
     metadata,
+    catalogAt: state.catalog?.at,
+    catalogStale: state.catalog !== undefined && metadata === undefined,
     message: state.message,
     pulling: state.pulling === true,
   }
@@ -103,15 +100,26 @@ interface ModelProbeState {
   invalidate: (providerId: string) => void
 }
 
-/** 能力探测属于服务商与模型的组合。缓存跨设置页面，退出应用后清空。 */
+/** 加载本地证据不发网络请求，运行状态只保留在内存。 */
 export const useModelProbeStore = create<ModelProbeState>((set, get) => {
   const of = (id: string) => get().providers.get(id) ?? EMPTY
   const update = (id: string, patch: Partial<ProviderProbes>) => {
-    set({ providers: new Map(get().providers).set(id, { ...of(id), ...patch }) })
+    const old = of(id)
+    const next = { ...old, ...patch }
+    const providers = new Map(get().providers).set(id, next)
+    if (
+      next.entries !== old.entries ||
+      next.catalog !== old.catalog ||
+      next.revision !== old.revision
+    ) {
+      const config = useConfigStore.getState().config
+      if (config) saveModelProbeCache(providers, config.providers)
+    }
+    set({ providers })
   }
 
   return {
-    providers: new Map(),
+    providers: loadModelProbeCache(),
     pull: async (id) => {
       const initial = of(id)
       const provider = configuredProvider(id)
@@ -125,7 +133,7 @@ export const useModelProbeStore = create<ModelProbeState>((set, get) => {
         current && scopeOf(current, of(id).revision) === scope
       const changed = { ok: false, error: '服务商设置已变化，请重新拉取' } as const
       let pulled: string[]
-      update(id, { pulling: true, message: undefined, catalog: undefined })
+      update(id, { pulling: true, message: undefined })
       try {
         const result = await listProviderModels(id)
         if (!matches(configuredProvider(id))) return changed
@@ -140,7 +148,17 @@ export const useModelProbeStore = create<ModelProbeState>((set, get) => {
           )
         if (!matches(configuredProvider(id))) return changed
         if (!saved) return { ok: false, error: '模型列表未保存，请重试' }
-        update(id, { catalog: { scope, models: new Map(Object.entries(result.metadata ?? {})) } })
+        update(id, {
+          catalog: {
+            scope,
+            at: Date.now(),
+            models: new Map(Object.entries(result.metadata ?? {})),
+          },
+        })
+      } catch {
+        return matches(configuredProvider(id))
+          ? { ok: false, error: '模型清单拉取失败，请重试' }
+          : changed
       } finally {
         update(id, { pulling: false })
       }
@@ -154,9 +172,9 @@ export const useModelProbeStore = create<ModelProbeState>((set, get) => {
       if (initial.pulling || initial.run || !provider || !canProbeProvider(provider)) return
       const scope = scopeOf(provider, initial.revision)
       const available = new Set(provider.models)
-      const catalog = initial.catalog?.scope === scope ? initial.catalog.models : undefined
-      let skipped = 0
       const now = Date.now()
+      const catalog = currentCatalog(initial.catalog, scope, now)
+      let skipped = 0
       const pending = [...new Set(models)].filter((model) => {
         if (!available.has(model)) return false
         if (isNonChatModel(catalog?.get(model))) {
@@ -225,11 +243,53 @@ export const useModelProbeStore = create<ModelProbeState>((set, get) => {
   }
 })
 
-useConfigStore.subscribe(({ config }, previous) => {
-  const state = useModelProbeStore.getState()
-  for (const old of previous.config?.providers ?? []) {
-    if (!state.providers.has(old.id)) continue
-    const current = config?.providers.find((provider) => provider.id === old.id)
-    if (!current || probeScopeOf(current) !== probeScopeOf(old)) state.invalidate(old.id)
+function reconcileProviders(
+  config: readonly ProviderConfig[],
+  oldConfig?: readonly ProviderConfig[],
+) {
+  const previous = useModelProbeStore.getState().providers
+  const providers = new Map(previous)
+  let changed = false
+  for (const [id, state] of previous) {
+    const current = config.find((provider) => provider.id === id)
+    const old = oldConfig?.find((provider) => provider.id === id)
+    if (!current) {
+      // 删除不是修改；同 ID 重新加入时不能继承旧证据。仍在途时先保留锁。
+      if (state.run || state.pulling) {
+        providers.set(id, {
+          ...EMPTY,
+          run: state.run,
+          pulling: state.pulling,
+          revision: state.revision + 1,
+        })
+      } else providers.delete(id)
+      changed = true
+      continue
+    }
+    const scope = scopeOf(current, state.revision)
+    const matchesOldRevision = (evidence: ProbeEntry | ProbeCatalog) => {
+      // 只处理仍属于当前 revision 的证据，避免每次配置更新反复作废历史记录。
+      return evidence.scope !== scope && evidence.scope.endsWith(`,${state.revision}]`)
+    }
+    if (
+      old
+        ? probeScopeOf(current) !== probeScopeOf(old)
+        : (state.catalog && matchesOldRevision(state.catalog)) ||
+          [...state.entries.values()].some(matchesOldRevision)
+    ) {
+      providers.set(id, { ...state, revision: state.revision + 1, message: undefined })
+      changed = true
+    }
   }
+  if (changed) {
+    saveModelProbeCache(providers, config)
+    useModelProbeStore.setState({ providers })
+  }
+}
+
+const initialConfig = useConfigStore.getState().config
+if (initialConfig) reconcileProviders(initialConfig.providers)
+useConfigStore.subscribe(({ config }, previous) => {
+  if (config && config !== previous.config)
+    reconcileProviders(config.providers, previous.config?.providers)
 })

@@ -2,6 +2,7 @@ import type {
   ModelCapabilities,
   ModelCapabilityInfo,
   ModelProbeResult,
+  ProviderConfig,
   ProviderModelMetadata,
 } from '@/types/backend'
 
@@ -19,9 +20,12 @@ export interface CapabilityRowData {
   model: string
   info?: ModelCapabilityInfo
   probe?: ModelProbeResult
+  staleProbe?: ModelProbeResult
   metadata?: ProviderModelMetadata
   overrides?: Partial<ModelCapabilities>
   stale: boolean
+  providerKind?: ProviderConfig['kind']
+  chatPath?: string
 }
 
 const KIND_LABELS: Record<NonNullable<ProviderModelMetadata['kind']>, string> = {

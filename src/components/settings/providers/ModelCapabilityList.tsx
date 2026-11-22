@@ -17,7 +17,10 @@ import './ModelCapabilityList.css'
 export interface ModelCapabilityTesting {
   probes: ReadonlyMap<string, ModelProbeResult>
   stale: ReadonlySet<string>
+  staleProbes?: ReadonlyMap<string, ModelProbeResult>
   metadata?: ReadonlyMap<string, ProviderModelMetadata>
+  catalogAt?: number
+  catalogStale?: boolean
   progress?: { total: number; completed: number; current?: string; stopping: boolean }
   message?: string
   canTest: boolean
@@ -60,9 +63,12 @@ export function ModelCapabilityList({ provider, testing, save }: ModelCapability
     model,
     info: declarations && Object.hasOwn(declarations, model) ? declarations[model] : undefined,
     probe: testing?.probes.get(model),
+    staleProbe: testing?.staleProbes?.get(model),
     metadata: testing?.metadata?.get(model),
     overrides: overrides && Object.hasOwn(overrides, model) ? overrides[model] : undefined,
     stale: testing?.stale.has(model) ?? false,
+    providerKind: provider.kind,
+    chatPath: provider.chatPath,
   }))
   const pending = rows.filter(isPending).length
   const keyword = query.trim().toLowerCase()
@@ -158,6 +164,12 @@ export function ModelCapabilityList({ provider, testing, save }: ModelCapability
       <div id={bodyId} hidden={!open}>
         {open ? (
           <div className="mt-2 space-y-2">
+            {testing?.catalogAt ? (
+              <p className="text-2xs text-fg-secondary">
+                服务商清单 · {new Date(testing.catalogAt).toLocaleString('zh-CN')}
+                {testing.catalogStale ? ' · 已过期' : ''}
+              </p>
+            ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
               <Field
                 type="search"

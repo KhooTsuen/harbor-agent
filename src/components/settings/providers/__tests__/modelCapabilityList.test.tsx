@@ -233,9 +233,21 @@ describe('服务商卡片的模型能力', () => {
     const choice = container.querySelector<HTMLInputElement>('input[type="checkbox"]')
     if (!choice) throw new Error('找不到可采纳项')
     click(choice)
-    render({ testing: { ...testing, probes: new Map(), stale: new Set(['declared']) }, save })
+    render({
+      testing: {
+        ...testing,
+        probes: new Map(),
+        stale: new Set(['declared']),
+        staleProbes: testing.probes,
+        catalogAt: Date.now() - 86_400_000,
+        catalogStale: true,
+      },
+      save,
+    })
     expect(container.querySelector('input[type="checkbox"]')).toBeNull()
     expect(text()).toContain('结果已过期，请重测')
+    expect(text()).toContain('上次实测')
+    expect(text()).toMatch(/服务商清单.*已过期/)
     expect(save).not.toHaveBeenCalled()
   })
 
