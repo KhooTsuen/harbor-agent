@@ -41,6 +41,18 @@ export function isLocalModelEndpoint(baseUrl: string): boolean {
   }
 }
 
+export function isLocalOllama(provider: { baseUrl: string; chatPath?: string }): boolean {
+  const path = provider.chatPath ?? ''
+  return (
+    /^\/(?:[\w.~-]+\/)*api\/chat$/.test(path) &&
+    !path.split('/').some((part) => part === '.' || part === '..') &&
+    /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\\?#]*)?$/i.test(
+      provider.baseUrl.trim(),
+    ) &&
+    isLocalModelEndpoint(provider.baseUrl)
+  )
+}
+
 /** 仅信任本次清单中的键，单项坏数据不影响拉取模型。 */
 export function parseProviderModelList(raw: unknown): ProviderModelListResult {
   const response = z

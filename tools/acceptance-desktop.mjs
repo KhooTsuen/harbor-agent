@@ -9,14 +9,17 @@ import { Cdp } from './acceptance-cdp.mjs'
 import { NEW_CHAT, SEND } from './shot/ui-selectors.mjs'
 import { verifyCandidate } from '../scripts/portable-build-info.mjs'
 import { desktopIsolationArgs, runDesktopSelfTest } from './acceptance-desktop-launch.mjs'
-import { pasteFixtureImage, responsesInput, responsesSse } from './acceptance-desktop-responses.mjs'
+import { pasteFixtureImage } from './acceptance-desktop-responses.mjs'
+import { nativeDesktopFixtures } from './acceptance-desktop-native.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const args = process.argv.slice(2)
 assert.equal(process.platform, 'win32')
-assert.ok(args.length === 1 || (args.length === 2 && args[1] === '--responses'), 'Usage: node tools/acceptance-desktop.mjs <candidate-directory> [--responses]')
-const useResponses = args[1] === '--responses'
-const chatPath = useResponses ? '/responses' : '/chat/completions'
+const modes = Object.keys(nativeDesktopFixtures).map((name) => `--${name}`)
+assert.ok(args.length === 1 || (args.length === 2 && modes.includes(args[1])), `Usage: node tools/acceptance-desktop.mjs <candidate-directory> [${modes.join('|')}]`)
+const mode = args[1]?.slice(2) ?? 'chat-completions'
+const fixture = nativeDesktopFixtures[mode]
+const { chatPath = '/chat/completions', basePath = '/v1', requestPath = '/v1/chat/completions' } = fixture ?? {}
 const base = await realpath(join(root, 'dist-portable', 'candidates'))
 const candidate = await realpath(resolve(args[0]))
 assert.equal(candidate, join(base, basename(candidate)))
@@ -34,7 +37,7 @@ const copy = join(run, 'app')
 const data = join(copy, 'data')
 const workspace = join(data, 'workspace')
 const exe = join(copy, 'Harbor.exe')
-const evidence = { candidate, checksummedFiles: count, processes: [], requests: [], steps: [], result: 'FAIL' }
+const evidence = { candidate, mode, checksummedFiles: count, processes: [], requests: [], steps: [], result: 'FAIL' }
 let owned, browser, stage = 'setup', phase = 1, released = false
 const servers = []
 const stageOf = (next) => { stage = next; console.log(`STEP ${next}`) }
@@ -54,8 +57,8 @@ async function listen(server) {
   servers.push(server)
   return server.address().port
 }
-function sse(res, name, value, tool) {
-  if (useResponses) return responsesSse(res, name, value, tool)
+function reply(res, name, value, tool) {
+  if (fixture) return fixture.reply(res, name, value, tool)
   const send = (delta, finish_reason) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
   if (tool) {
@@ -67,29 +70,29 @@ function sse(res, name, value, tool) {
   res.end('data: [DONE]\n\n')
 }
 function mock(req, res) {
-  if (req.method !== 'POST' || req.url !== `/v1${chatPath}`) return res.writeHead(404).end()
+  if (req.method !== 'POST' || req.url !== requestPath) return res.writeHead(404).end()
   let body = ''
   req.on('data', (part) => { body += part; if (body.length > 8_000_000) req.destroy() })
   req.on('end', () => {
     try {
       const input = JSON.parse(body)
       const call = evidence.requests.filter((item) => item.phase === phase).length + 1
-      const wire = useResponses ? responsesInput(input, phase, call) : { input: input.messages ?? [] }
-      const messages = wire.input
-      const serialized = JSON.stringify(messages)
-      evidence.requests.push({ phase, call, model: input.model, original: serialized.includes('HARBOR_DESKTOP_FIXTURE'), resumed: serialized.includes('继续刚才的任务'), hasImage: wire.hasImage, returnedTool: wire.returnedTool })
-      if (input.model !== 'desktop-selected') return res.writeHead(400).end('Fixture model was not selected')
-      if (phase === 1 && call === 1) return sse(res, 'first', { path: 'first.txt', content: 'fixture-first\n' }, 'write_file')
+      const wire = fixture ? fixture.input(req, input, phase, call) : { input: input.messages ?? [] }
+      const serialized = JSON.stringify(wire.input)
+      const model = fixture?.modelFromPath?.(req.url) ?? input.model
+      assert.equal(model, 'desktop-selected', 'Fixture model was not selected')
+      evidence.requests.push({ phase, call, model, original: serialized.includes('HARBOR_DESKTOP_FIXTURE'), resumed: serialized.includes('继续刚才的任务'), hasImage: wire.hasImage, returnedTool: wire.returnedTool, summary: wire.summary })
+      if (phase === 1 && call === 1) return reply(res, 'first', { path: 'first.txt', content: 'fixture-first\n' }, 'write_file')
       if (phase === 1 && !released) {
         const timer = setInterval(() => {
-          if (released) { clearInterval(timer); sse(res, 'pause', 'Paused fixture checkpoint.') }
+          if (released) { clearInterval(timer); reply(res, 'pause', 'Paused fixture checkpoint.') }
         }, 50)
         res.on('close', () => clearInterval(timer))
         return
       }
-      if (phase === 2 && call === 1) return sse(res, 'second', { path: 'second.txt', content: 'fixture-second\n' }, 'write_file')
-      if (phase === 2 && call === 2) return sse(res, 'verify', { path: 'second.txt' }, 'read_file')
-      sse(res, 'done', 'HARBOR_DESKTOP_FIXTURE_DONE')
+      if (phase === 2 && call === 1) return reply(res, 'second', { path: 'second.txt', content: 'fixture-second\n' }, 'write_file')
+      if (phase === 2 && call === 2) return reply(res, 'verify', { path: 'second.txt' }, 'read_file')
+      reply(res, 'done', 'HARBOR_DESKTOP_FIXTURE_DONE')
     } catch (error) {
       console.error('Fixture request rejected:', error.message)
       res.writeHead(400).end('Malformed fixture request')
@@ -199,9 +202,11 @@ try {
   for (const base of [copy, join(copy, 'resources', 'app')]) {
     await writeFile(join(base, 'data-location.json'), pointer, { flag: 'wx' })
   }
-  const provider = { id: 'desktop-local', name: 'Desktop Local', kind: 'openai', chatPath, baseUrl: `http://127.0.0.1:${upstream}/v1`, credentialRef: 'fixture:desktop', models: ['desktop-default', 'desktop-selected'], enabled: true, ...(useResponses ? { modelCapabilities: { 'desktop-selected': { vision: true } } } : {}) }
+  const provider = { id: 'desktop-local', name: 'Desktop Local', kind: 'openai', chatPath, baseUrl: `http://127.0.0.1:${upstream}${basePath}`, models: ['desktop-default', 'desktop-selected'], enabled: true }
+  if (fixture) provider.modelCapabilities = { 'desktop-selected': { vision: true } }
+  if (!fixture?.keyless) provider.credentialRef = 'fixture:desktop'
   await writeFile(join(data, 'config.json'), JSON.stringify({ version: 3, general: { workdir: workspace, onboarded: true, onboardingDismissed: true, minimizeToTray: false, autoTitle: false }, providers: [provider], assistant: { model: 'desktop-default', planFirst: false, clarifyFirst: false, verifyAfterEdit: false, scaleFirst: false }, tools: { permission: 'ask', fileScope: 'workspace' }, security: { network: { mode: 'deny' } }, fallback: { enabled: false, attempts: 0 }, router: { enabled: false } }), { flag: 'wx' })
-  await writeFile(join(data, 'credentials.json'), JSON.stringify({ version: 1, backend: 'plain', entries: { [provider.credentialRef]: { value: 'not-a-real-credential' } } }), { flag: 'wx' })
+  if (provider.credentialRef) await writeFile(join(data, 'credentials.json'), JSON.stringify({ version: 1, backend: 'plain', entries: { [provider.credentialRef]: { value: 'not-a-real-credential' } } }), { flag: 'wx' })
   stageOf('packaged self-test')
   evidence.selfTest = await runDesktopSelfTest({ exe, cwd: copy, env, data, proxy }).catch((error) => ({ error: error.message }))
   assert.equal(evidence.requests.length, 0, 'Self-test should not call the model fixture')
@@ -214,7 +219,7 @@ try {
   await click('selected model', ['desktop-selected'])
   await wait('selected label', () => evaluate('document.querySelector(\'button[aria-label="选择模型"]\')?.innerText.includes("desktop-selected")'))
   await wait('composer', () => evaluate(`(() => {const e = [...document.querySelectorAll('textarea')].find(x=>x.getClientRects().length && !x.disabled); if (!e) return false; e.focus(); return true})()`))
-  if (useResponses) {
+  if (fixture) {
     assert.equal(await evaluate(pasteFixtureImage()), true)
     await wait('pasted image preview', () => evaluate(`Boolean(document.querySelector('img[src^="data:image/"]'))`))
   }
@@ -264,7 +269,7 @@ try {
   assert.deepEqual(final.changedFiles.map(({ path }) => path).sort(), [first, join(workspace, 'second.txt')].sort())
   const resumed = evidence.requests.find((item) => item.phase === 2)
   assert.ok(resumed?.original && resumed?.resumed)
-  if (useResponses) {
+  if (fixture) {
     assert.equal(evidence.requests[0]?.hasImage, true)
     assert.ok(evidence.requests.some((item) => item.returnedTool === 'verify'))
   }

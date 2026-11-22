@@ -51,7 +51,15 @@ function isCodexCli(provider) {
  * 路由链据此放行；其余一切照旧要求 Key。
  */
 function needsKey(provider) {
-  return !isCodexCli(provider)
+  return !isCodexCli(provider) && !isLocalOllama(provider)
+}
+
+function isLocalOllama(provider) {
+  const path = provider?.chatPath
+  const base = String(provider?.baseUrl ?? '').trim()
+  if (typeof path !== 'string' || !/^\/(?:[\w.~-]+\/)*api\/chat$/.test(path) || path.split('/').some((part) => part === '.' || part === '..')) return false
+  if (!/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\\?#]*)?$/i.test(base)) return false
+  return URL.canParse(base)
 }
 
 /**
@@ -72,7 +80,7 @@ function canHttp(provider, hasKey) {
   if (isCodexCli(provider)) return false
   if (!String(provider.baseUrl ?? '').trim()) return false
   /* 没注入判据时**保守拒绝** —— 宁可漏掉一个可用后端，也不要拿空 Key 去发请求 */
-  return typeof hasKey === 'function' && hasKey(provider) === true
+  return isLocalOllama(provider) || (typeof hasKey === 'function' && hasKey(provider) === true)
 }
 
 /**

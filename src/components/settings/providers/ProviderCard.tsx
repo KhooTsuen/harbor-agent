@@ -152,7 +152,9 @@ export function ProviderCard({ provider }: ProviderCardProps) {
               spellCheck={false}
             />
             <span className="mt-1 block text-2xs text-fg-tertiary">
-              OpenAI Responses API 使用 /responses，接口地址包含 /v1 时直接填写此路径。
+              接口地址含 /v1 时，Responses 填 /responses，Claude 填 /messages。 Gemini 地址含
+              /v1beta 时，填写 {'/models/{model}:streamGenerateContent'}。 本机 Ollama 使用
+              http://127.0.0.1:11434 和 /api/chat。
             </span>
           </label>
           <div className="min-w-0">

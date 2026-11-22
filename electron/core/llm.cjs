@@ -5,8 +5,7 @@ const log = require('./log.cjs')
 const { onAbort } = require('./abort.cjs')
 const { createIdleGuard } = require('./llm-idle.cjs')
 const { buildUrl, buildChatBody } = require('./llm-body.cjs')
-const { isResponsesPath } = require('./llm-responses-body.cjs')
-const { chatResponsesStream } = require('./llm-responses.cjs')
+const { nativeStreamFor } = require('./llm-native-protocol.cjs')
 const plugins = require('./plugins.cjs')
 
 /** 从 SSE 的一行里取出 data 段 */
@@ -273,8 +272,9 @@ async function chatStream(options) {
   let usage = null
   try {
     const report = (reported) => { usage = reported ?? usage }
-    const result = isResponsesPath(options.chatPath)
-      ? await chatResponsesStream({ ...options, strictToolNames: options.provider?.strictTools === true ? plugins.list().map((p) => p.name) : undefined }, report)
+    const nativeStream = nativeStreamFor(options.chatPath)
+    const result = nativeStream
+      ? await nativeStream({ ...options, strictToolNames: options.provider?.strictTools === true ? plugins.list().map((p) => p.name) : undefined }, report)
       : await chatStreamImpl(options, report)
     metrics.autoLog(options, result, null)
     return result

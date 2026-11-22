@@ -1,5 +1,9 @@
 ## [未发布]
 
+### 功能：接入 Anthropic Messages API
+
+- 对话路径选择 `/messages` 后可使用 Claude 原生接口发送图片、接收流式文本、执行获准的本地工具并回传结果。连接检测、能力探测和模型清单使用 Anthropic 协议。
+
 ### 功能：接入 OpenAI Responses API
 
 - 服务商的对话路径设置为 `/responses` 时启用 Responses，支持图片、流式文本、函数调用和工具结果回传。模型能力检测和连接测试使用同一协议。

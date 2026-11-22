@@ -258,7 +258,7 @@ async function runLoop(options) {
 
     /* ── 有工具调用：把 assistant 这条带 tool_calls 的消息存进历史 ── */
     life.mark('executing', traceKey(options))
-    messages.push(require('./llm-responses-replay.cjs').bindResponseMessage(result, {
+    messages.push(require('./llm-native-protocol.cjs').bindNativeMessage(result, {
       role: 'assistant',
       content: result.content || '',
       tool_calls: result.toolCalls.map((call) => ({

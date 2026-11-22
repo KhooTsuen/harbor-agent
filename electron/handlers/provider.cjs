@@ -7,7 +7,7 @@
 const { createHash } = require('node:crypto')
 const config = require('../core/config.cjs')
 const log = require('../core/log.cjs')
-const { canHttp } = require('../core/provider-kinds.cjs')
+const { canHttp, needsKey } = require('../core/provider-kinds.cjs')
 const { redact } = require('../core/redact.cjs')
 const { isNonChatModel } = require('../core/model-list-metadata.cjs')
 
@@ -43,7 +43,7 @@ function register({ ipcMain }) {
       return require('../core/codex-status.cjs').checkCodex(target)
     }
     if (!target.baseUrl) return { ok: false, error: '这个供应商还没填接口地址' }
-    if (!config.hasKey(target)) return { ok: false, error: '这个供应商还没填 API Key' }
+    if (needsKey(target) && !config.hasKey(target)) return { ok: false, error: '这个供应商还没填 API Key' }
 
     try {
       const result = await llm.ping({
@@ -75,7 +75,7 @@ function register({ ipcMain }) {
       const evidence = { scope: catalogScope(target, apiKey), nonChat: new Set() }
       // 新刷新开始时清除旧证据，较早的并发返回不能覆盖较新的结果。
       catalogEvidence.set(target.id, evidence)
-      const result = await llm.listModels({ baseUrl: target.baseUrl, apiKey })
+      const result = await llm.listModels({ baseUrl: target.baseUrl, chatPath: target.chatPath, apiKey })
       if (result.ok) {
         for (const [id, item] of Object.entries(result.metadata ?? {})) {
           if (isNonChatModel(item.kind)) evidence.nonChat.add(id)

@@ -1,0 +1,71 @@
+const { buildUrl } = require('./llm-body.cjs')
+const { isAnthropicPath } = require('./llm-anthropic-body.cjs')
+const { parseModelCatalog } = require('./model-list-metadata.cjs')
+
+function nativeCatalog({ baseUrl, chatPath, apiKey }) {
+  if (isAnthropicPath(chatPath)) {
+    const path = chatPath.replace(/\/messages$/, '/models')
+    return {
+      request(cursor) {
+        const query = new URLSearchParams({ limit: '1000' })
+        if (cursor) query.set('after_id', cursor)
+        const headers = { 'anthropic-version': '2026-10-21', ...(apiKey ? { 'x-api-key': apiKey } : {}) }
+        return { url: buildUrl(baseUrl, `${path}?${query}`), headers }
+      },
+      parse(raw) {
+        return parseModelCatalog({ data: Array.isArray(raw?.data) ? raw.data.map((item) => ({
+          id: item?.id, kind: 'chat', vision: item?.capabilities?.image_input?.supported,
+          context_window: item?.max_input_tokens, max_output: item?.max_tokens,
+        })) : [] })
+      },
+      next: (raw) => raw?.has_more === true ? raw.last_id ?? true : undefined,
+    }
+  }
+  const gemini = require('./llm-gemini.cjs')
+  if (gemini.isGeminiPath(chatPath)) return {
+    request: (cursor) => gemini.geminiModelsRequest(baseUrl, chatPath, apiKey, cursor),
+    parse: gemini.parseGeminiCatalog,
+    next: (raw) => raw?.nextPageToken,
+  }
+  const ollama = require('./llm-ollama.cjs')
+  if (ollama.isOllamaPath(chatPath)) return {
+    request: () => ollama.ollamaModelsRequest(baseUrl, chatPath, apiKey),
+    parse: ollama.parseOllamaCatalog,
+    next: () => undefined,
+  }
+  return null
+}
+
+async function listNativeModels(native, http, signal) {
+  const entries = []
+  const cursors = new Set()
+  let cursor
+  for (let page = 0; page < 16; page++) {
+    const { url, headers } = native.request(cursor)
+    const response = await http.fetch(url, { headers, signal, redirect: 'error' })
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {})
+      return { ok: /** @type {const} */ (false), error: `拉取模型清单失败（HTTP ${response.status}）` }
+    }
+    const { text, truncated } = await http.readTextLimited(response, { maxBytes: 4 * 1024 * 1024, signal })
+    if (truncated) return { ok: /** @type {const} */ (false), error: '模型清单响应超过读取上限' }
+    const raw = JSON.parse(text)
+    const catalog = native.parse(raw)
+    for (const id of catalog.models) {
+      const metadata = catalog.metadata
+      entries.push({ ...(metadata && Object.hasOwn(metadata, id) ? metadata[id] : undefined), id })
+    }
+    const next = native.next(raw)
+    if (!next) {
+      const merged = parseModelCatalog(entries)
+      if (merged.models.length) return { ok: /** @type {const} */ (true), ...merged }
+      return { ok: /** @type {const} */ (false), error: '服务返回的模型列表是空的' }
+    }
+    if (typeof next !== 'string' || next.length > 4096 || cursors.has(next)) break
+    cursors.add(next)
+    cursor = next
+  }
+  return { ok: /** @type {const} */ (false), error: '模型清单分页异常或超过读取上限' }
+}
+
+module.exports = { nativeCatalog, listNativeModels }

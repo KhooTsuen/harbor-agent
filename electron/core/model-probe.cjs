@@ -2,7 +2,7 @@
 const http = require('./http.cjs')
 const { onAbort } = require('./abort.cjs')
 const { buildChatBody, buildUrl } = require('./llm-body.cjs')
-const { isResponsesPath } = require('./llm-responses-body.cjs')
+const { nativeStreamFor } = require('./llm-native-protocol.cjs')
 const {
   TOOL_NAME,
   TOOL_TEXT,
@@ -177,19 +177,19 @@ async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
   const streamUsage = provider?.streamUsage !== false && !(
     Array.isArray(provider?.omitParams) && provider.omitParams.includes('stream_options')
   )
-  async function measureResponses(dimension, content, tools) {
-    const { chatResponsesStream } = require('./llm-responses.cjs')
+  const nativeStream = nativeStreamFor(provider?.chatPath)
+  async function measureNative(dimension, content, tools) {
     const isVision = dimension === 'vision'
     const timeoutMs = isVision ? VISION_TIMEOUT_MS : TEXT_TIMEOUT_MS
     const deadline = createDeadline(signal, timeoutMs)
     try {
-      const result = await chatResponsesStream({
+      const result = await nativeStream({
         baseUrl: provider.baseUrl, chatPath: provider.chatPath, apiKey, model: name, fetchImpl,
         messages: [{ role: 'user', content }], tools, signal: deadline.signal,
         idleTimeoutMs: timeoutMs, maxTokens: isVision ? MAX_VISION_TOKENS : MAX_TEXT_TOKENS,
         reasoningEffort: LOW_EFFORT_MODELS.has(name) ? 'low' : undefined,
       }, () => {})
-      if (!result.sawDone) return { note: 'Responses 响应缺少结束事件', stop: false, rejected: null }
+      if (!result.sawDone) return { note: '原生接口响应缺少结束事件', stop: false, rejected: null }
       const toolCalls = result.toolCalls.map((call) => ({
         id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments },
       }))
@@ -201,13 +201,13 @@ async function probeModel({ provider, model, apiKey, fetchImpl, signal }) {
       if (signal?.aborted) return { note: CANCELLED, stop: true, rejected: null }
       if (deadline.signal.aborted) return { note: deadline.signal.reason, stop: false, rejected: null }
       if (Number.isInteger(error?.status)) return failureOf(error.status, null, { dimension })
-      return { note: '未能读取有效的 Responses 回复，请检查模型和接口路径', stop: false, rejected: null }
+      return { note: '未能读取有效的原生接口回复，请检查模型和接口路径', stop: false, rejected: null }
     } finally {
       deadline.close()
     }
   }
   async function measure(dimension, content, tools = undefined) {
-    if (isResponsesPath(provider?.chatPath)) return measureResponses(dimension, content, tools)
+    if (nativeStream) return measureNative(dimension, content, tools)
     const isVision = dimension === 'vision'
     const useNamedFunction = dimension === 'tool_call' && name === 'gpt-5.6-sol'
     const body = buildChatBody({

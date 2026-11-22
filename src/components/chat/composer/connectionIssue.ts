@@ -1,5 +1,6 @@
 import type { AppConfig } from '@/types/backend'
 import type { Thread } from '@/types'
+import { isLocalOllama } from '@/lib/providerModelMetadata'
 
 export function providerIssue(
   config: AppConfig,
@@ -9,7 +10,8 @@ export function providerIssue(
   const provider = config.providers.find((item) => item.id === providerId)
   if (!provider) return '所选模型的连接已删除，请重新选择模型'
   if (!provider.enabled) return `${provider.name} 尚未启用`
-  if (provider.kind !== 'codex-cli' && !provider.hasKey) return `${provider.name} 尚未配置 API Key`
+  if (provider.kind !== 'codex-cli' && !provider.hasKey && !isLocalOllama(provider))
+    return `${provider.name} 尚未配置 API Key`
   if (provider.kind !== 'codex-cli' && !provider.baseUrl?.trim())
     return `${provider.name} 尚未配置接口地址`
   if (model && !provider.models.includes(model)) return `${provider.name} 不再提供所选模型`
@@ -20,7 +22,8 @@ export function configuredModelProviders(providers: AppConfig['providers'], mode
   return providers.filter(
     (item) =>
       item.enabled &&
-      (item.kind === 'codex-cli' || (item.hasKey && item.baseUrl?.trim())) &&
+      (item.kind === 'codex-cli' ||
+        ((item.hasKey || isLocalOllama(item)) && item.baseUrl?.trim())) &&
       (!item.models.length || item.models.includes(model)),
   )
 }

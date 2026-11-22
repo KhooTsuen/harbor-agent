@@ -13,7 +13,8 @@ const task = require('./image-task.cjs')
 const http = require('./http.cjs')
 const redact = require('./redact.cjs')
 const { parseModelCatalog } = require('./model-list-metadata.cjs')
-const { isResponsesPath } = require('./llm-responses-body.cjs')
+const { nativeStreamFor } = require('./llm-native-protocol.cjs')
+const { nativeCatalog, listNativeModels } = require('./llm-native-catalog.cjs')
 
 /**
  * 测连接 / 拉模型清单 / 提交生图都不是流式请求，给个上限。
@@ -29,14 +30,14 @@ function withTimeout(signal, ms = PROBE_TIMEOUT_MS) {
 
 /** 非流式，用来测连接 */
 async function ping({ baseUrl, apiKey, chatPath, model, provider, signal }) {
-  if (isResponsesPath(chatPath)) {
-    const { chatResponsesStream } = require('./llm-responses.cjs')
-    const result = await chatResponsesStream({ baseUrl, apiKey, chatPath, model,
+  const nativeStream = nativeStreamFor(chatPath)
+  if (nativeStream) {
+    const result = await nativeStream({ baseUrl, apiKey, chatPath, model,
       messages: [{ role: 'user', content: 'Reply with OK.' }], maxTokens: 256,
       signal: withTimeout(signal), idleTimeoutMs: PROBE_TIMEOUT_MS }, () => {})
     return result.sawDone && result.finishReason === 'stop' && result.content.trim()
       ? { ok: true, model }
-      : { ok: false, error: 'Responses API 没有返回完整的文本回复' }
+      : { ok: false, error: '原生接口没有返回完整的文本回复' }
   }
   const url = buildUrl(baseUrl, chatPath)
   const headers = { 'Content-Type': 'application/json' }
@@ -70,12 +71,12 @@ async function ping({ baseUrl, apiKey, chatPath, model, provider, signal }) {
  *   · OpenAI 标准：{ data: [{ id: 'gpt-4o' }] }
  *   · 少数中转站：直接给数组，元素是对象或裸字符串
  */
-async function listModels({ baseUrl, apiKey, signal }) {
-  const url = buildUrl(baseUrl, '/models')
-  const headers = {}
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
-
+async function listModels({ baseUrl, apiKey, chatPath, signal }) {
   const readSignal = withTimeout(signal)
+  const native = nativeCatalog({ baseUrl, chatPath, apiKey })
+  if (native) return listNativeModels(native, http, readSignal)
+  const url = buildUrl(baseUrl, '/models')
+  const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {}
   const response = await http.fetch(url, { headers, signal: readSignal, redirect: apiKey ? 'follow' : 'error' })
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})

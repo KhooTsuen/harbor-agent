@@ -35,7 +35,8 @@ test('provider:ping passes sanitized probe stream mode and shared provider/body 
     './image-task.cjs': {},
     './redact.cjs': {},
     './model-list-metadata.cjs': require('../electron/core/model-list-metadata.cjs'),
-    './llm-responses-body.cjs': require('../electron/core/llm-responses-body.cjs'),
+    './llm-native-protocol.cjs': require('../electron/core/llm-native-protocol.cjs'),
+    './llm-native-catalog.cjs': require('../electron/core/llm-native-catalog.cjs'),
     './http.cjs': {
       fetch(url, options) {
         requests.push({ url, body: JSON.parse(options.body) })

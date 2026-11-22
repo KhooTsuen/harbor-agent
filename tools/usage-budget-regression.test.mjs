@@ -89,6 +89,7 @@ test('HTTP usage on stream failure counts, then HTTP and CLI block without spend
     './log.cjs': f.log, './abort.cjs': { onAbort: () => () => {} }, './plugins.cjs': {}, './llm-probe.cjs': {},
     './llm-idle.cjs': { createIdleGuard: () => ({ arm() {}, stop() {}, timedOut: () => false, onFire() {}, race: (value) => value }) },
     './llm-body.cjs': { buildUrl: () => 'fixture', buildChatBody: () => ({}) },
+    './llm-native-protocol.cjs': { nativeStreamFor: () => null },
     './limits.cjs': limits, './token-metrics.cjs': f.metrics,
   }, { TextDecoder })
   const cli = load('codex-cli.cjs', {
