@@ -23,10 +23,19 @@ const approvals = require('./approval.cjs')
 const risk = require('../risk.cjs')
 /* P0-3 步骤 4：权限结论收到 Action 上（`notePermission`，只记不改判断） */
 const actionCore = require('../action.cjs')
+/* 五个出口共用的「要不要问」判据 —— 唯一真相源（为什么搬走见它的文件头） */
+const matrix = require('./approval-matrix.cjs')
 
-/** 这一次要不要弹窗问用户 */
+/**
+ * 这一次要不要弹窗问用户。
+ *
+ * ★ 判据本体已搬进 `approval-matrix.cjs`（`KIND.RISK`）。这里留一层包装是因为：
+ *   ① 本文件 `:62` 就地调用它；
+ *   ② 它对外导出（`module.exports`），改签名会波及调用方。
+ *   语义与搬迁前逐字节一致：`decided.action === 'ask' && permission === 'ask'`。
+ */
 function shouldAsk(decided, permission) {
-  return decided.action === 'ask' && permission === 'ask'
+  return matrix.shouldAsk(matrix.KIND.RISK, { permission }, { decided })
 }
 
 /**

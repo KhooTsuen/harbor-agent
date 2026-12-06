@@ -12,6 +12,8 @@ const approvals = require('./approval.cjs')
 const { FILE_WRITERS } = require('./registry.cjs')
 /* P0-3 步骤 4：权限结论收到 Action 上（`notePermission`，只记不改判断） */
 const actionCore = require('../action.cjs')
+/* 五个出口共用的「要不要问」判据 —— 唯一真相源（见 approval-matrix.cjs 文件头） */
+const matrix = require('./approval-matrix.cjs')
 
 /**
  * 跑一个工具；如果因为「路径在工作目录之外 / 敏感文件」被拒：
@@ -32,7 +34,11 @@ async function runWithPathPermission(tool, args, ctx) {
     const target = String(error.target ?? '')
     const what = error.sensitive ? `敏感文件（${error.sensitive}）` : '工作目录之外的文件'
 
-    if (ctx.permission === 'full') {
+    /*
+     * 要不要问：判据在 `approval-matrix.cjs`（`KIND.PATH` = 「除完全访问档外都问」）。
+     * 走不到「问」的那一支就是完全访问档 —— 下面这段照旧：授权一次、留审计、重试。
+     */
+    if (!matrix.shouldAsk(matrix.KIND.PATH, ctx)) {
       actionCore.notePermission(ctx, 'path', 'bypassed')
       /*
        * 完全访问 = 不问。但**不能悄悄放行**：审计里留一条。

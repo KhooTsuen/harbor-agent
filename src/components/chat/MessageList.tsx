@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '@/types'
 import { getForkPoints, type ForkPoint } from '@/lib/branchPath'
 import type { MessageAnchor } from '@/lib/scrollAnchor'
@@ -10,7 +10,7 @@ import { LaunchScreen } from './launch/LaunchScreen'
 import { MessageSkeleton } from './MessageSkeleton'
 import { ScrollGuardContext } from './scrollGuard'
 import { CheckpointRollbackBar } from './rollback/CheckpointRollbackBar'
-import { ConversationNavigation, RecoveryMarker } from './ConversationNavigation'
+import { ConversationNavigation } from './ConversationNavigation'
 import { useConversationNavigation } from './useConversationNavigation'
 
 /* FOLLOW 跟随最新，FREE 保持阅读位置；分支入口由侧栏与 ForkBadge 保留。 */
@@ -254,14 +254,12 @@ export function MessageList({ messages, conversationId = '' }: MessageListProps)
             ) : null}
             <ScrollGuardContext.Provider value={guard}>
               {visibleMessages.map((message, i) => (
-                <Fragment key={message.id}>
-                  <MessageItem
-                    message={message}
-                    index={windowStart + i}
-                    fork={forkMap.get(message.id)}
-                  />
-                  <RecoveryMarker message={message} />
-                </Fragment>
+                <MessageItem
+                  key={message.id}
+                  message={message}
+                  index={windowStart + i}
+                  fork={forkMap.get(message.id)}
+                />
               ))}
             </ScrollGuardContext.Provider>
             {/*
@@ -281,6 +279,7 @@ export function MessageList({ messages, conversationId = '' }: MessageListProps)
           hasNewContent={navigation.hasNewContent}
           canReturn={navigation.canReturn}
           returnToReading={navigation.returnToReading}
+          rememberReading={navigation.rememberReading}
           enterFollow={enterFollow}
         />
       </div>

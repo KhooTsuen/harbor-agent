@@ -16,6 +16,10 @@ const chatConfirm = require('./chat-confirm.cjs')
 /* Codex MCP 桥：把这一轮的审批上下文按 runId 登记（见 codex-mcp-context.cjs） */
 const codexMcp = require('../core/codex-mcp-lifecycle.cjs')
 const usageBucket = require('../core/usage-bucket.cjs')
+const { statSync } = require('node:fs')
+const { isAbsolute } = require('node:path')
+const { runReason: workflowReason, reviewReason } = require('../core/project-workflows.json')
+const { workflowAuthorization } = require('../core/workflow-authorization.cjs')
 function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd }) {
   chatConfirm.register({ ipcMain })
   ipcMain.handle('chat:send', async (_event, payload) => {
@@ -35,13 +39,17 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
     const provider = effective._modelProviderId
       ? boundProvider(effective)
       : config.providerForModel(effective.assistant.model, effective) ?? config.activeProvider()
-    /*
-     * 优先用这条会话自己的工作目录（侧栏里每条对话可以挂不同目录）；
-     * 没挂 / 目录已经不存在 → 回落到默认工作目录。
-     */
-    const workdir = resolveWorkdir
-      ? resolveWorkdir(typeof payload?.workdir === 'string' ? payload.workdir : '')
-      : getWorkdir()
+    const requested = typeof payload?.workdir === 'string' ? payload.workdir : ''
+    // 已确认的工作流目录不能静默回落到应用默认工作目录。
+    const workdir = resolveWorkdir ? resolveWorkdir(requested) : getWorkdir()
+    if (reason === workflowReason || reason === reviewReason) {
+      if (workdir !== requested || !isAbsolute(requested) || !statSync(requested, { throwIfNoEntry: false })?.isDirectory()) {
+        return { ok: false, error: '已核对的工作目录不可用，工作流未发送。' }
+      }
+      if (reason === reviewReason && (mode !== 'plan' || payload?.threadSettings?.allowWrite !== false || payload?.collab)) {
+        return { ok: false, error: '只读权限未生效，评审未发送。' }
+      }
+    }
 
     /* 同一进程里可能有多个请求并发，订阅者按这个 key 过滤 */
     const phaseKey = (typeof payload?.taskId === 'string' && payload.taskId) || requestId
@@ -94,7 +102,7 @@ function register({ ipcMain, send, streams, getWorkdir, resolveWorkdir, taskEnd 
 
     /* sessionId 一并带上：「需要你确认」的系统通知点开后要跳回这条对话（P1-3） */
     const confirm = (request) => chatConfirm.askUser(requestId, request, emit, sessionId)
-    const latestUserText = require('../core/loop-route.cjs').lastUserText(rawHistory)
+    const latestUserText = workflowAuthorization(require('../core/loop-route.cjs').lastUserText(rawHistory))
     const { provider: visionProvider, model: visionModel } =
       require('../core/codex-mcp-vision.cjs').forRun(payload, effective, provider)
     /* ★ Codex MCP 桥的审批上下文：桥按 runId 找回**这条对话**的 confirm ——

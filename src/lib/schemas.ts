@@ -4,6 +4,7 @@ import { inputReplySchema } from '@/types/inputReply'
 import { collaborationSchema } from '@/types/collaboration'
 import { citationSchema, artifactSchema } from './deliverableSchemas'
 import { conversationFlowSchema } from './conversationFlow'
+import { ProjectWorkflowsSchema } from './projectWorkflows'
 
 /* ══════════════════════════════════════════════════════════════
    外部数据的运行时校验（zod）
@@ -205,6 +206,7 @@ export const ProjectRecordSchema = z.object({
   auto: z.boolean().default(true),
   createdAt: z.number().default(0),
   updatedAt: z.number().default(0),
+  workflows: ProjectWorkflowsSchema.catch({}).default({}),
 })
 
 /** zod 推断出来的登记项类型 —— 渲染层的 `ProjectRecord` 就是它（见 `types/projects.ts`） */

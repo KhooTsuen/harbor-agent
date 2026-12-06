@@ -8,9 +8,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Cdp } from './acceptance-cdp.mjs'
 import { NEW_CHAT, SEND } from './shot/ui-selectors.mjs'
 import { verifyCandidate } from '../scripts/portable-build-info.mjs'
-import { desktopIsolationArgs, runDesktopSelfTest } from './acceptance-desktop-launch.mjs'
+import { button, desktopIsolationArgs, focusComposer, runDesktopSelfTest } from './acceptance-desktop-launch.mjs'
 import { pasteFixtureImage } from './acceptance-desktop-responses.mjs'
 import { nativeDesktopFixtures } from './acceptance-desktop-native.mjs'
+import { checkDesktopDelivery, checkNativeDelivery, reportContent, reportFile, reportPrompt, reportReply, editReply } from './acceptance-desktop-delivery.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const args = process.argv.slice(2)
@@ -90,9 +91,15 @@ function mock(req, res) {
         res.on('close', () => clearInterval(timer))
         return
       }
+      if (phase === 3) {
+        assert.ok(serialized.includes(reportPrompt), 'Missing readonly request')
+        if (call === 1) return reply(res, 'report', { path: reportFile }, 'read_file')
+        assert.ok(serialized.includes('HARBOR_REPORT_BODY'), 'Missing readonly tool result')
+        return reply(res, 'report_done', reportReply)
+      }
       if (phase === 2 && call === 1) return reply(res, 'second', { path: 'second.txt', content: 'fixture-second\n' }, 'write_file')
       if (phase === 2 && call === 2) return reply(res, 'verify', { path: 'second.txt' }, 'read_file')
-      reply(res, 'done', 'HARBOR_DESKTOP_FIXTURE_DONE')
+      reply(res, 'done', editReply)
     } catch (error) {
       console.error('Fixture request rejected:', error.message)
       res.writeHead(400).end('Malformed fixture request')
@@ -110,12 +117,6 @@ async function evaluate(expression) {
   if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
   return result.result.value
 }
-const button = (labels, selector = 'button', action = true) => `(() => {
-  const options = ${JSON.stringify(labels)};
-  const element = [...document.querySelectorAll(${JSON.stringify(selector)})].find(e => !e.disabled && e.getClientRects().length &&
-    [e.getAttribute('aria-label'), e.getAttribute('title'), e.textContent.trim()].some(x => options.includes(x)));
-  ${action ? 'element?.click();' : ''} return Boolean(element);
-})()`
 async function click(label, labels, selector) {
   await wait(label, () => evaluate(button(labels, selector)))
 }
@@ -176,7 +177,6 @@ async function approve(file, beforeClick = () => {}) {
   await click(`approve ${file}`, ['允许本次', '允许这次执行', '确认写入'], `${label} button`)
   await wait(`written ${file}`, () => present(join(workspace, file)))
 }
-
 try {
   stageOf('copy & isolate')
   const system = process.env.SystemRoot
@@ -198,6 +198,7 @@ try {
   const proxy = await listen(deny)
   const upstream = await listen(createServer(mock))
   await mkdir(workspace, { recursive: true })
+  await writeFile(join(workspace, reportFile), reportContent, { flag: 'wx' })
   const pointer = JSON.stringify({ dataDir: data })
   for (const base of [copy, join(copy, 'resources', 'app')]) {
     await writeFile(join(base, 'data-location.json'), pointer, { flag: 'wx' })
@@ -219,7 +220,7 @@ try {
   await click('model picker', ['选择模型'])
   await click('selected model', ['desktop-selected'])
   await wait('selected label', () => evaluate('document.querySelector(\'button[aria-label="选择模型"]\')?.innerText.includes("desktop-selected")'))
-  await wait('composer', () => evaluate(`(() => {const e = [...document.querySelectorAll('textarea')].find(x=>x.getClientRects().length && !x.disabled); if (!e) return false; e.focus(); return true})()`))
+  await wait('composer', () => evaluate(focusComposer))
   if (fixture) {
     assert.equal(await evaluate(pasteFixtureImage()), true)
     await wait('pasted image preview', () => evaluate(`Boolean(document.querySelector('img[src^="data:image/"]'))`))
@@ -270,15 +271,13 @@ try {
   assert.deepEqual(final.changedFiles.map(({ path }) => path).sort(), [first, join(workspace, 'second.txt')].sort())
   const resumed = evidence.requests.find((item) => item.phase === 2)
   assert.ok(resumed?.original && resumed?.resumed)
+  evidence.steps.push({ check: 'cold-resume-no-replay', taskId: final.id, sessionId: final.sessionId, firstMtimeNs: time, resumeCount: final.resumeCount, writes: 2 })
   if (fixture) {
-    assert.equal(evidence.requests[0]?.hasImage, true)
-    assert.ok(evidence.requests.some((item) => item.returnedTool === 'verify'))
+    await checkNativeDelivery({ click, wait, evaluate, evidence })
+  } else {
+    await checkDesktopDelivery({ final, evaluate, wait, click, stageOf, data, workspace, getTasks, evidence,
+      cdp: browser.cdp, startReport: () => { phase = 3 } })
   }
-  await click('delivery task link', ['查看任务'], 'section[aria-label="交付"] button')
-  await click('delivery conversation link', ['定位到对话'], '[aria-label="任务中心"] button')
-  await click('delivery changes link', ['查看改动 · 2 个文件'], 'section[aria-label="交付"] button')
-  await wait('task-specific changes', () => evaluate(`document.querySelector('[aria-label="任务改动"]')?.innerText.includes('second.txt')`))
-  evidence.steps.push({ phase: 2, taskId: final.id, sessionId: final.sessionId, status: final.status, firstMtimeNs: time, resumeCount: final.resumeCount, writes: 2, deliveryLinks: true })
   assert.deepEqual(await stop(), { code: 0, signal: null })
   assert.equal(verifyCandidate(candidate), count)
   evidence.interactionResult = 'PASS'

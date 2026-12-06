@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ChevronDown, ChevronRight, Stethoscope } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronRight, ExternalLink, Stethoscope } from 'lucide-react'
 import type { AgentPhase } from '@/types'
 import type { TaskDiagnosis, TaskRecord } from '@/types/safety'
 import { colorOf } from '@/lib/statusLanguage'
@@ -7,8 +7,20 @@ import { TaskConsole } from './TaskConsole'
 import { PlanCard } from './PlanCard'
 import { ProgressTimeline } from './ProgressTimeline'
 import { TaskDeliverySummary } from './TaskDeliverySummary'
-import { TaskDiagnosisPanel } from './TaskRowParts'
-import { elapsedMs, execSummary, formatDuration, formatUpdated } from './taskCenterModel'
+import {
+  currentTaskError,
+  hasStoppedStep,
+  stoppedReasonOf,
+  TaskDiagnosisPanel,
+} from './TaskRowParts'
+import {
+  elapsedMs,
+  execSummary,
+  formatDuration,
+  formatUpdated,
+  nextPlanStepOf,
+} from './taskCenterModel'
+import { useUIStore } from '@/stores/useUIStore'
 
 const detailButton =
   'flex items-center gap-1 rounded-sm px-1 py-0.5 text-2xs text-fg-tertiary transition-colors duration-fast hover:bg-bg-hover hover:text-fg-secondary'
@@ -22,6 +34,8 @@ export function TaskRowDetails({
   diagnosing,
   onDiagnose,
   onCopy,
+  actions,
+  budgetEditor,
 }: {
   task: TaskRecord
   now: number
@@ -32,6 +46,8 @@ export function TaskRowDetails({
   diagnosing: boolean
   onDiagnose: () => void
   onCopy: () => void
+  actions: ReactNode
+  budgetEditor: ReactNode
 }) {
   const [planOpen, setPlanOpen] = useState(false)
   const [timelineOpen, setTimelineOpen] = useState(false)
@@ -40,10 +56,43 @@ export function TaskRowDetails({
     : [{ plan: task.plan, at: task.updatedAt, reason: '' }]
   const hasPlan = Boolean(task.planVersions?.length || task.plan.length)
   const hasTimeline = Boolean(phases.length || task.steps.length || task.plan.length)
+  const stopped = hasStoppedStep(task.status)
+  const currentError = currentTaskError(task)
+  const pastErrors = task.errors.filter((error) => error !== currentError).slice(-3)
+  const openSettings = useUIStore((s) => s.openSettings)
 
   return (
     <div className="border-t border-line-hairline px-2 py-2">
       <TaskDeliverySummary task={task} />
+
+      {stopped ? (
+        <section
+          aria-label="卡住步骤"
+          className="mb-2 space-y-0.5 border-b border-line-hairline pb-1.5 text-2xs"
+        >
+          <h4 className="font-medium text-fg-primary">卡住步骤</h4>
+          <p className="break-words text-fg-secondary">
+            下一步：{nextPlanStepOf(task) || '台账未记录'}
+          </p>
+          <p className="break-words text-fg-secondary">
+            {task.status === 'failed' ? '失败原因' : '停下原因'}：{stoppedReasonOf(task)}
+          </p>
+          <p className="text-fg-tertiary">
+            自动重试 {typeof task.retries !== 'number' ? '未记录' : `${task.retries} 次`}
+            {task.resumeCount ? ` · 手动恢复 ${task.resumeCount} 次` : ''}
+          </p>
+          <button
+            type="button"
+            className={detailButton}
+            title="打开设置 → 数据与存储 → 诊断"
+            onClick={() => openSettings('data')}
+          >
+            <ExternalLink size={11} /> 脱敏诊断包
+          </button>
+          {actions}
+          {budgetEditor}
+        </section>
+      ) : null}
 
       {envChanged.length > 0 ? (
         <p className="mb-1.5 text-2xs" style={{ color: colorOf('warning') }}>
@@ -55,18 +104,17 @@ export function TaskRowDetails({
           ）—— 接着做之前它会先重读
         </p>
       ) : null}
-      {task.errors.length > 0 ? (
-        <ul className="mb-1.5 flex flex-col gap-0.5">
-          {task.errors.slice(-3).map((error, index) => (
-            <li
-              key={`${error.at}-${index}`}
-              className="break-words text-2xs"
-              style={{ color: colorOf('failed') }}
-            >
-              · {error.message}
-            </li>
-          ))}
-        </ul>
+      {pastErrors.length > 0 ? (
+        <details className="mb-1.5 text-2xs text-fg-tertiary">
+          <summary className="cursor-pointer">历史错误（最近 {pastErrors.length} 条）</summary>
+          <ul className="mt-0.5 space-y-0.5">
+            {pastErrors.map((error, index) => (
+              <li key={`${error.at}-${index}`} className="break-words">
+                · {error.message}
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
 
       <div className="space-y-1 border-t border-line-hairline pt-1.5">

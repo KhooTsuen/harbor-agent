@@ -124,8 +124,7 @@ describe('任务面板 / 删除按钮', () => {
     const src = readFileSync(join(process.cwd(), 'src/components/chat/TaskCenter.tsx'), 'utf8')
     /* 在跑 / 等确认的分组要跳过「清空」按钮 */
     expect(src).toContain('LIVE_GROUPS.includes(group.status)')
-    /* 清空走批量删，且把「跳过几条」说出来 */
-    expect(src).toContain('taskRemoveMany({ statuses: [status] })')
+    expect(src).not.toContain('taskRemoveMany(')
     expect(src).toContain('跳过')
   })
 })

@@ -4,7 +4,6 @@ import type { TaskRecord } from '@/types/safety'
 import { controlTaskRun } from '@/stores/thread/turnControl'
 import { requestTaskChanges } from '@/lib/taskDeliveryNavigation'
 import { useConfigStore } from '@/stores/useConfigStore'
-import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { Button } from '@/components/ui/Button'
 import { labelOf, statusOfTask } from '@/lib/statusLanguage'
@@ -44,7 +43,6 @@ export function TaskConsole({ task, now }: { task: TaskRecord; now: number }) {
   const [budgetOpen, setBudgetOpen] = useState(false)
   const openBottomPanel = useUIStore((s) => s.openBottomPanel)
   const openSettings = useUIStore((s) => s.openSettings)
-  const resumeTask = useThreadStore((s) => s.resumeTask)
   /* 权限是主进程配置里的（设置 → 安全里的那一档），不是渲染层设置 */
   const permission = useConfigStore((s) => s.config?.tools?.permission ?? 'ask')
 
@@ -132,11 +130,6 @@ export function TaskConsole({ task, now }: { task: TaskRecord; now: number }) {
             <Button variant="ghost" size="sm" onClick={() => setBudgetOpen((value) => !value)}>
               调整预算
             </Button>
-            {task.status === 'paused' ? (
-              <Button variant="ghost" size="sm" onClick={() => resumeTask(task.id, task.sessionId)}>
-                继续
-              </Button>
-            ) : null}
           </div>
 
           {/* 预算表单（留空 = 用默认，而默认全是不限；0 = 不限） */}

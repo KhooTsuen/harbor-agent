@@ -45,6 +45,7 @@ function subscribeAll(channels, callback) {
 
 const api = {
   selfTest: () => call('app:selfTest'),
+  portableUpdateStatus: () => call('app:portableUpdateStatus'),
   quitApp: () => call('app:quit'),
   showWindow: () => call('app:showWindow'),
   setTitleBar: (colors) => call('window:titleBar', colors),

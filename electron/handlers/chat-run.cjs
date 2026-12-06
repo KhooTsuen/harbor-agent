@@ -20,6 +20,7 @@ const foldGate = require('../core/fold-gate.cjs')
 /* 确认入口复用「澄清卡」那条往返（不开新 IPC 通道）；问题形状交给 clarify.normalize 校验 */
 const clarify = require('../core/clarify.cjs')
 const chatConfirm = require('./chat-confirm.cjs')
+const { workflowAuthorization } = require('../core/workflow-authorization.cjs')
 
 /**
  * 有损时**问用户**：要不要按现有信息继续（P0-1 第六轮）。
@@ -132,7 +133,7 @@ async function runTurn(args) {
     emit,
     confirm,
     interactiveHumanTurn: true,
-    authorizationText: lastUserText(rawHistory ?? history),
+    authorizationText: workflowAuthorization(lastUserText(rawHistory ?? history)),
     sessionId,
     projectId: typeof payload?.projectId === 'string' ? payload.projectId : '',
     origin: payload?.origin === 'edge-sidepanel' ? 'edge-sidepanel' : '',

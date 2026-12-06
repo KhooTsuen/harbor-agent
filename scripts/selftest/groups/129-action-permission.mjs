@@ -180,4 +180,116 @@ export async function run() {
     '★ 仍然不含命令原文（落盘白名单没松口子）',
     stored?.action != null && !('command' in stored.action),
   )
+
+  /* ══════════════════════════════════════════════════════════════
+     AG-批准矩阵：五个出口的「要不要问」收成一处（`tools/approval-matrix.cjs`）
+
+     改造前这五个判断各写各的，散在 index / risk-gate / permission / mcp-gate /
+     edge-tabs 五个文件里。判据搬走后**行为必须逐字节不变**，所以这一组直接钉
+     「每种 kind × 每个权限档」的结果，而不是钉实现方式。
+
+     ⚠️ 判据的期望值来自搬迁前的原始表达式（矩阵文件头有逐条对照）。
+        改这一组 = 改产品取向，先问用户（AGENT.md 硬禁区 9）。
+     ══════════════════════════════════════════════════════════════ */
+  group('AG-批准矩阵 / shouldAsk：五出口 × 权限档')
+  const matrix = require(join(ROOT, 'electron/core/tools/approval-matrix.cjs'))
+  const K = matrix.KIND
+  const c = (permission, withConfirm = true) =>
+    withConfirm ? { permission, confirm: async () => true } : { permission }
+
+  /* —— write：只在「需要确认」档问；只读档上游已拒、完全访问档不问 —— */
+  check('write × readonly：不问（上游已拒）', matrix.shouldAsk(K.WRITE, c('readonly')) === false)
+  check('write × ask：问', matrix.shouldAsk(K.WRITE, c('ask')) === true)
+  check('write × full：不问', matrix.shouldAsk(K.WRITE, c('full')) === false)
+  check(
+    '★ write × ask 但风险闸已批过：不再问（同一动作不弹两次）',
+    matrix.shouldAsk(K.WRITE, c('ask'), { riskApproved: true }) === false,
+  )
+  check(
+    '★ write × ask 但本轮约束已放行：不再问',
+    matrix.shouldAsk(K.WRITE, c('ask'), { approval: true }) === false,
+  )
+
+  /* —— risk：risk.decide() 说该问 + 当前是需要确认档 —— */
+  check(
+    'risk × ask + decided.ask：问',
+    matrix.shouldAsk(K.RISK, c('ask'), { decided: { action: 'ask' } }) === true,
+  )
+  check(
+    '★ risk × ask + decided.allow：不问（低风险不打扰）',
+    matrix.shouldAsk(K.RISK, c('ask'), { decided: { action: 'allow' } }) === false,
+  )
+  check(
+    '★ risk × full + decided.ask：不问（用户选了不给确认）',
+    matrix.shouldAsk(K.RISK, c('full'), { decided: { action: 'ask' } }) === false,
+  )
+
+  /* —— path：除完全访问档外都问（只读档也问，原实现就如此）—— */
+  check('★ path × readonly：问（愿意给授权是用户的选择）', matrix.shouldAsk(K.PATH, c('readonly')) === true)
+  check('path × ask：问', matrix.shouldAsk(K.PATH, c('ask')) === true)
+  check('path × full：不问', matrix.shouldAsk(K.PATH, c('full')) === false)
+
+  /* —— mcp：只读直接拒（在上游）、完全访问不问、其余都问 —— */
+  check('mcp × readonly：不问（上游 deny）', matrix.shouldAsk(K.MCP, c('readonly')) === false)
+  check('mcp × ask：问', matrix.shouldAsk(K.MCP, c('ask')) === true)
+  check('mcp × full：不问', matrix.shouldAsk(K.MCP, c('full')) === false)
+
+  /* —— browser-action：只有在需要确认档、且确实有确认通道时才问 —— */
+  check('browser × ask + 有通道：问', matrix.shouldAsk(K.BROWSER_ACTION, c('ask')) === true)
+  check(
+    '★ browser × ask 但没确认通道：不问（这一族向来没有通道，保持原样）',
+    matrix.shouldAsk(K.BROWSER_ACTION, c('ask', false)) === false,
+  )
+  check('browser × readonly：不问', matrix.shouldAsk(K.BROWSER_ACTION, c('readonly')) === false)
+  check('browser × full：不问', matrix.shouldAsk(K.BROWSER_ACTION, c('full')) === false)
+
+  /* —— 兜底与登记 —— */
+  group('AG-批准矩阵 / 兜底与登记完整性')
+  check('★ 未登记的 kind × ask：仍然要问', matrix.shouldAsk('some-future-kind', c('ask')) === true)
+  check('未登记的 kind 被 knownKind 认出来', matrix.knownKind('some-future-kind') === false)
+  check(
+    '★ 五个出口全部登记（新增出口必须来这里补，否则自检报红）',
+    matrix.KNOWN_KINDS.length === 5 && matrix.KNOWN_KINDS.every((k) => matrix.knownKind(k)),
+    JSON.stringify(matrix.KNOWN_KINDS),
+  )
+  check('★ permission 缺失：原样返回空串，不归一化', matrix.tierOf({}) === '')
+  check('★ permission 是非法值：原样返回', matrix.tierOf({ permission: 'weird' }) === 'weird')
+  check(
+    '★ 缺省档下两个出口解读相反 —— 这是既成事实，归一化会改行为（已踩过）',
+    matrix.shouldAsk(K.WRITE, c('')) === false && matrix.shouldAsk(K.MCP, c('')) === true,
+  )
+
+  /* ── AG-审批记录：`auto` 必须透到界面 ──
+     `record()` 在窗口内沿用批准时写 `auto: true`，但 `list()` 只取七个字段、没读它 ——
+     界面于是把「系统替你放行」显示成「你点了允许」。这里走**真实路径**验一遍：
+     第一次真问（用户同意），第二次同类落在两分钟窗口内不问人，再看 `list()` 读回什么。 */
+  group('AG-审批记录 / auto（窗口内沿用批准）必须透出来')
+  const approvals = require(join(ROOT, 'electron/core/tools/approval.cjs'))
+  const taskAuto = taskCore.create({ goal: '审批 auto 透出', sessionId: 'selftest-approval-auto' })
+  const autoCtx = {
+    taskId: taskAuto.id,
+    permission: 'ask',
+    granted: new Map(),
+    confirm: async () => true,
+  }
+  /* ① 第一次：真弹窗，用户点允许 → 这类操作进「已批」表 */
+  await approvals.ask(autoCtx, { kind: 'write', name: 'write_file' })
+  /* ② 第二次：同类操作落在 2 分钟窗口内 → 不问人，记 auto */
+  await approvals.ask(autoCtx, { kind: 'write', name: 'write_file' })
+  const autoRows = approvals.list({ taskId: taskAuto.id })
+  check('两次决定都记下来了', autoRows.length === 2, `rows=${autoRows.length}`)
+  check(
+    '★ 最新一条 auto=true —— 这次**没有问你**，是沿用了上次批准',
+    autoRows[0]?.auto === true,
+    JSON.stringify(autoRows[0] ?? null),
+  )
+  check(
+    '★ 最早一条 auto=false —— 那次是真问过你的',
+    autoRows[1]?.auto === false,
+    JSON.stringify(autoRows[1] ?? null),
+  )
+  check(
+    '两条 approved 都是 true —— 「没问」不等于「拒绝」，别混',
+    autoRows[0]?.approved === true && autoRows[1]?.approved === true,
+  )
 }

@@ -1,6 +1,7 @@
 const { runCollaboration } = require('../core/collab.cjs')
 const { lastUserText } = require('../core/loop-route.cjs')
 const chatConfirm = require('./chat-confirm.cjs')
+const { workflowAuthorization } = require('../core/workflow-authorization.cjs')
 
 async function run(args, history, images) {
   const { payload, effective, workdir, sessionId, phaseKey, controller, confirm } = args
@@ -9,6 +10,7 @@ async function run(args, history, images) {
   const pause = args.pause && typeof args.pause === 'object' ? args.pause : { requested: false }
   const result = await runCollaboration({
     goal: lastUserText(history) || (images.length ? '请先读取图片，再询问用户需要完成什么' : ''),
+    authorizationText: workflowAuthorization(lastUserText(args.rawHistory ?? history)),
     images,
     selected: true,
     projectRoot: workdir,

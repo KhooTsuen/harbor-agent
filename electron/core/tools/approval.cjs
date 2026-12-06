@@ -260,9 +260,9 @@ async function ask(ctx, request) {
  * 字段全部归一化过：加 `requestId` / `scope` 之前写的旧记录缺字段，
  * 这里补默认值（空串 / `once`），调用方不用到处写 `?? `。
  *
+ * ★ `auto`（2026-12-06）：透出 `ask()` 中段那条 `auto: true` 的记录 —— 为什么它重要，见那里的注释。
  * @param {{ taskId?: string }} ctx
- * @returns {Array<{ requestId: string, kind: string, name: string, at: number,
- *                   approved: boolean, timedOut: boolean, scope: string }>} 最多 50 条
+ * @returns {Array<{ requestId: string, kind: string, name: string, at: number, approved: boolean, timedOut: boolean, auto: boolean, scope: string }>} 最多 50 条
  */
 function list(ctx) {
   try {
@@ -278,6 +278,7 @@ function list(ctx) {
         at: Number(entry?.at) || 0,
         approved: entry?.approved === true,
         timedOut: entry?.timedOut === true,
+        auto: entry?.auto === true, /* 没问人，沿用了窗口内的一次同类批准 */
         scope: scopeOf(entry?.scope),
       }))
   } catch (error) {

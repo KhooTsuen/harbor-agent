@@ -17,6 +17,8 @@
 
 const shared = require('./edge-shared.cjs')
 const approvals = require('./approval.cjs')
+/* 五个出口共用的「要不要问」判据 —— 唯一真相源（见 approval-matrix.cjs 文件头） */
+const matrix = require('./approval-matrix.cjs')
 
 const ACTIONS = {
   list: '列出标签页',
@@ -76,7 +78,7 @@ module.exports = {
        *   `confirm` 没接线时保持原样（这一族从来就没有确认通道），不擅自改成拒绝：
        *   那会把「完全访问档也能用」这条既有行为改掉。
        */
-      if (ctx?.permission === 'ask' && typeof ctx?.confirm === 'function') {
+      if (matrix.shouldAsk(matrix.KIND.BROWSER_ACTION, ctx)) {
         const approved = await approvals.ask(ctx, {
           kind: 'browser-action',
           name: 'edge_tabs',

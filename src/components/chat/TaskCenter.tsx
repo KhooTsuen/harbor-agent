@@ -8,7 +8,7 @@ import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSettingsStore } from '@/stores/useSettingsStore'
 import { scopeLabelOf, scopeToggleLabelOf, scopeWorkdirOf } from '@/lib/taskScope'
-import { taskRemoveMany, taskRemoveSafe, taskUpdate } from '@/lib/safetyApi'
+import { taskRemoveSafe, taskUpdate } from '@/lib/safetyApi'
 import { requestRollback } from './changesetRollbackFlow'
 import { Button } from '@/components/ui/Button'
 import { TaskCenterEmpty } from './TaskCenterEmpty'
@@ -116,29 +116,34 @@ export function TaskCenter() {
     }
   }
 
-  /**
-   * 清空一组的记录。
-   *
-   * ★ 正在跑 / 等确认的分组**不给这个按钮** —— 那两类任务要么先停止、要么等它做完。
-   *   而且真正的保险在内核：往里传 running 也会被忽略，并回一句「跳过了几条」。
-   */
-  async function clearGroup(
-    status: TaskRecord['status'],
-    label: string,
-    count: number,
-  ): Promise<void> {
+  function clearGroup(label: string, entries: readonly TaskRecord[]): void {
+    const inProject = taskScope === 'project' && projectWorkdir
+    const visible = inProject ? entries.filter((task) => task.workdir === projectWorkdir) : entries
+    const ids = [...new Set(visible.map(({ id }) => id))]
+    if (!ids.length) return
     askPermission({
       kind: 'clear-tasks',
-      title: `清空「${label}」的 ${count} 条记录？`,
-      description: '这些任务记录会一起删掉，不能撤销。正在跑的任务不受影响。',
+      title: `清空「${label}」的 ${ids.length} 条记录？`,
+      description: `范围：${inProject ? contextLabel : '当前列表（跨项目）'}。只删除已列出的这组记录，不能撤销。`,
       confirmText: '清空',
       danger: true,
       onConfirm: () => {
         void (async () => {
-          const result = await taskRemoveMany({ statuses: [status] })
-          const skipped = result.skipped > 0 ? `，跳过 ${result.skipped} 条正在跑的` : ''
-          showToast('success', '已清空', `删除 ${result.removed} 条记录${skipped}`)
-          await refresh(projectWorkdir)
+          let removed = 0
+          for (const id of ids) {
+            const result = await taskRemoveSafe(id)
+            if (result.ok && result.removed > 0) removed += 1
+          }
+          const skipped = ids.length - removed
+          showToast(
+            skipped ? 'warning' : 'success',
+            skipped ? '部分记录未删除' : '已清空',
+            `删除 ${removed} 条记录${skipped ? `，跳过 ${skipped} 条` : ''}`,
+          )
+          const current = useAppStore.getState()
+          const workdir =
+            current.projects.find((project) => project.id === current.activeProjectId)?.path ?? ''
+          await refresh(scopeWorkdirOf(useSettingsStore.getState().settings.taskScope, workdir))
         })()
       },
     })
@@ -243,7 +248,7 @@ export function TaskCenter() {
                 {LIVE_GROUPS.includes(group.status) || entries.length === 0 ? null : (
                   <button
                     type="button"
-                    onClick={() => void clearGroup(group.status, group.label, entries.length)}
+                    onClick={() => clearGroup(group.label, entries)}
                     className="rounded-sm px-1 text-2xs text-fg-tertiary transition-colors duration-fast hover:text-[var(--error)]"
                   >
                     清空

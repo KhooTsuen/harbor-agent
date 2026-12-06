@@ -122,12 +122,14 @@ export function ConversationFlowView({
           <p className="flow-candidate-label">正在生成文字，结束后显示</p>
         ) : null}
       </div>
-      <FlowAcceptance
-        message={message}
-        streaming={streaming}
-        active={presentation.running}
-        motion={presentation.motion}
-      />
+      {streaming ? (
+        <FlowAcceptance
+          message={message}
+          streaming
+          active={presentation.running}
+          motion={presentation.motion}
+        />
+      ) : null}
     </div>
   )
 }

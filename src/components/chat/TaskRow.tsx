@@ -8,13 +8,14 @@ import { IconButton } from '@/components/ui/IconButton'
 import { BudgetEditor } from './BudgetEditor'
 import { colorOf, iconOf, statusOfTask } from '@/lib/statusLanguage'
 import { taskDiagnose } from '@/lib/safetyApi'
-import { rowStatusSummary, rowStepPrefix } from './TaskRowParts'
+import { hasStoppedStep, rowStatusSummary, rowStepPrefix } from './TaskRowParts'
 import type { TaskDiagnosis } from '@/types/safety'
 import { TaskRowDetails } from './TaskRowDetails'
 import {
   currentStepOf,
   execProgressLabel,
   execSummary,
+  nextPlanStepOf,
   planProgressLabel,
   PROGRESS_TITLE,
   taskProgress,
@@ -72,13 +73,21 @@ export function TaskRow({
    * 台账摊开是几百行，读成人话要花一点力气 —— 用户点了「诊断」才值当，
    * 而且**纯读**（不改任务、不跑东西），所以放在这里直接调桥就够了。
    */
-  const [diagnosis, setDiagnosis] = useState<TaskDiagnosis | null>(null)
+  const [report, setReport] = useState<{ version: string; diagnosis: TaskDiagnosis } | null>(null)
   const [diagnosing, setDiagnosing] = useState(false)
+  const version = `${task.id}:${task.status}:${task.updatedAt}`
+  const diagnosis = report?.version === version ? report.diagnosis : null
   /* AG-040：撞了执行预算 → 停下等人，行内给 [继续][停止][调整预算] */
   const [editingBudget, setEditingBudget] = useState(false)
-  const budgetHit = task.pauseReason === 'budget' ? (task.budgetHit ?? null) : null
-  /* AG-041：转圈停下来 → 也说一句，并给「继续 / 停止」（没有「调整预算」这一项） */
-  const loopHit = task.pauseReason === 'loop' ? (task.loopHit ?? null) : null
+  const stopped = hasStoppedStep(task.status)
+  const budgetPaused = task.status === 'paused' && task.pauseReason === 'budget'
+  const loopPaused = task.status === 'paused' && task.pauseReason === 'loop'
+  const budgetHit = budgetPaused ? task.budgetHit : null
+  const loopHit = loopPaused ? task.loopHit : null
+  const canResume = Boolean(
+    task.sessionId && RESUMABLE.includes(task.status) && recovery?.canResume !== false,
+  )
+  const step = stopped ? nextPlanStepOf(task) : currentStepOf(task)
   const uiStatus = statusOfTask(task.status)
   const statusColor = colorOf(uiStatus)
   const Icon = iconOf(uiStatus)
@@ -97,12 +106,13 @@ export function TaskRow({
 
   async function runDiagnose(): Promise<void> {
     if (diagnosis) {
-      setDiagnosis(null)
+      setReport(null)
       return
     }
     setDiagnosing(true)
     try {
-      setDiagnosis(await taskDiagnose(task.id))
+      const diagnosis = await taskDiagnose(task.id)
+      if (diagnosis) setReport({ version, diagnosis })
     } finally {
       setDiagnosing(false)
     }
@@ -116,6 +126,60 @@ export function TaskRow({
       /* 复制不了就算了 —— 报告就在眼前，用户可以自己选中 */
     }
   }
+
+  const actions = (
+    <div className="flex flex-wrap items-center gap-1 px-2 pb-1.5">
+      {task.sessionId ? (
+        <Button variant="ghost" size="sm" icon={<MessageSquare size={12} />} onClick={onOpen}>
+          定位到对话
+        </Button>
+      ) : null}
+      <span className="flex-1" />
+      {canResume ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          icon={<History size={12} />}
+          loading={busy}
+          onClick={onResume}
+        >
+          继续
+        </Button>
+      ) : null}
+      {budgetPaused ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => setEditingBudget((value) => !value)}
+        >
+          调整预算
+        </Button>
+      ) : null}
+      {CLOSABLE.includes(task.status) ? (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={onGiveUp}>
+          {budgetPaused || loopPaused ? '停止' : '放弃'}
+        </Button>
+      ) : null}
+      {LIVE.includes(task.status) ? null : (
+        <IconButton
+          label="删除这条记录"
+          size={28}
+          disabled={busy}
+          onClick={onDelete}
+          className="hover:text-[var(--error)]"
+        >
+          <Trash2 size={13} />
+        </IconButton>
+      )}
+    </div>
+  )
+  const budgetEditor =
+    editingBudget && budgetPaused ? (
+      <div className="px-2">
+        <BudgetEditor task={task} onDone={() => setEditingBudget(false)} />
+      </div>
+    ) : null
 
   return (
     <div
@@ -153,10 +217,10 @@ export function TaskRow({
             </span>
           </span>
           {/* 正在做 / 下一步（没有就不占位 —— 空行会把整行撑高） */}
-          {currentStepOf(task) ? (
+          {step && !(open && stopped) ? (
             <span className="mt-0.5 block truncate text-2xs text-fg-secondary">
               {stepPrefix}
-              {currentStepOf(task)}
+              {step}
             </span>
           ) : null}
           {/*
@@ -165,9 +229,7 @@ export function TaskRow({
           {changed > 0 || task.errors.length > 0 || budgetHit || loopHit ? (
             <span className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-2xs text-fg-tertiary">
               {changed > 0 ? <span>改了 {changed} 个文件</span> : null}
-              {task.errors.length > 0 ? (
-                <span style={{ color: colorOf('failed') }}>{task.errors.length} 次失败</span>
-              ) : null}
+              {task.errors.length > 0 ? <span>历史记录 · {task.errors.length} 次失败</span> : null}
               {budgetHit ? (
                 <span style={{ color: colorOf('warning') }}>
                   已达到{budgetHit.label}（{budgetHit.used} / {budgetHit.limit}）
@@ -186,58 +248,12 @@ export function TaskRow({
         </span>
       </button>
 
-      <div className="flex flex-wrap items-center gap-1 px-2 pb-1.5">
-        {task.sessionId ? (
-          <Button variant="ghost" size="sm" icon={<MessageSquare size={12} />} onClick={onOpen}>
-            定位到对话
-          </Button>
-        ) : null}
-        <span className="flex-1" />
-        {RESUMABLE.includes(task.status) ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<History size={12} />}
-            loading={busy}
-            onClick={onResume}
-          >
-            继续
-          </Button>
-        ) : null}
-        {budgetHit ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => setEditingBudget((value) => !value)}
-          >
-            调整预算
-          </Button>
-        ) : null}
-        {CLOSABLE.includes(task.status) ? (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onGiveUp}>
-            {budgetHit || loopHit ? '停止' : '放弃'}
-          </Button>
-        ) : null}
-        {/* 删除记录：在跑 / 等确认的不给（那时该按「停止」）—— 内核也会再拦一次 */}
-        {LIVE.includes(task.status) ? null : (
-          <IconButton
-            label="删除这条记录"
-            size={28}
-            disabled={busy}
-            onClick={onDelete}
-            className="hover:text-[var(--error)]"
-          >
-            <Trash2 size={13} />
-          </IconButton>
-        )}
-      </div>
-
-      {editingBudget ? (
-        <div className="px-2">
-          <BudgetEditor task={task} onDone={() => setEditingBudget(false)} />
-        </div>
-      ) : null}
+      {open && stopped ? null : (
+        <>
+          {actions}
+          {budgetEditor}
+        </>
+      )}
 
       {open ? (
         <div id={detailsId}>
@@ -250,6 +266,8 @@ export function TaskRow({
             diagnosing={diagnosing}
             onDiagnose={() => void runDiagnose()}
             onCopy={() => void copyDiagnosis()}
+            actions={actions}
+            budgetEditor={budgetEditor}
           />
         </div>
       ) : null}

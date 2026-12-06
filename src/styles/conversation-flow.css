@@ -163,12 +163,17 @@
 .flow-step[data-current] {
   color: var(--text-primary);
 }
-.flow-process-speech,
+.flow-process-speech {
+  --flow-markdown-size: 14px;
+  margin-block: 4px;
+  padding: 2px 10px;
+  border-inline-start: 2px solid var(--border-strong);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg-raised) 60%, transparent);
+}
 .flow-process-speech .flow-markdown {
-  --flow-markdown-size: 13px;
-  font-size: 13px;
   line-height: 1.65;
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 .flow-unknown-tool {
   font-size: 12px;

@@ -2,8 +2,14 @@ import type { Message } from '@/types'
 import { FlowDisclosure } from './FlowDisclosure'
 import { navigateToFlow } from '@/lib/flowNavigation'
 import { toolLabel } from '@/lib/agentActivity'
+import { MessageSources } from './MessageDeliverables'
+import { MessageInputReplies } from './MessageInputReplies'
 
-const labels = { done: '验收通过', partial: '部分完成', failed: '验收未通过' } as const
+const labels = {
+  done: '执行核对 · 通过',
+  partial: '执行核对 · 部分完成',
+  failed: '执行核对 · 未通过',
+} as const
 
 export function FlowAcceptance({
   message,
@@ -18,17 +24,28 @@ export function FlowAcceptance({
 }) {
   const verdict = message.verdict
   const checking = streaming && message.phase === 'verifying'
-  if (!checking && verdict !== 'done' && verdict !== 'partial' && verdict !== 'failed') return null
-  const label = checking ? '正在核对' : labels[verdict as keyof typeof labels]
-  const runs = message.toolRuns ?? []
+  const label = checking
+    ? '正在核对'
+    : verdict === 'done' || verdict === 'partial' || verdict === 'failed'
+      ? labels[verdict]
+      : null
+  const runs = message.flow ? (message.toolRuns ?? []) : []
+  if (
+    streaming
+      ? !checking
+      : !label && !runs.length && !message.citations?.length && !message.inputReplies?.length
+  )
+    return null
   return (
-    <section className="flow-acceptance" data-flow-acceptance="true" aria-label="验收与证据">
+    <section className="flow-acceptance" data-flow-acceptance="true" aria-label="过程与证据">
       <FlowDisclosure
-        label={<span role="status">{label}</span>}
+        label={
+          <span role={checking ? 'status' : undefined}>{checking ? label : '过程与证据'}</span>
+        }
         live={checking && active}
         memoryKey={`${message.threadId}:${message.diskKey ?? message.id}:${message.execId ?? 'answer'}:acceptance`}
       >
-        <p className="flow-evidence-note">以下是本次执行留下的工具记录。</p>
+        {label ? <p className="flow-evidence-note">{label}。工具记录不等同于测试结果。</p> : null}
         {runs.length ? (
           <ul className="flow-evidence-list">
             {runs.map((run) => (
@@ -57,9 +74,13 @@ export function FlowAcceptance({
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="flow-evidence-note">这次执行没有工具记录。</p>
-        )}
+        ) : null}
+        {!streaming ? (
+          <>
+            <MessageSources message={message} />
+            <MessageInputReplies message={message} />
+          </>
+        ) : null}
       </FlowDisclosure>
     </section>
   )

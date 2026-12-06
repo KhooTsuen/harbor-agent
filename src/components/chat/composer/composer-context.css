@@ -1,0 +1,14 @@
+.composer-context {
+  container: composer-context / inline-size;
+  min-width: min(100%, 18rem);
+}
+
+@container composer-context (max-width: 34rem) {
+  .composer-context-hints {
+    display: none;
+  }
+
+  .composer-context > :first-child {
+    flex-basis: 100%;
+  }
+}

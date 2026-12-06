@@ -1,4 +1,40 @@
-## [未发布]
+## [1.36.0-beta.3] — 2026-12-06
+
+### 体验：精简输入区
+
+- 移除输入区常驻的「项目工作流」按钮，保留已保存的项目模板。
+
+### 修复：恢复任务分组清空入口
+
+- 没有项目目录时，已暂停等分组仍可清空。确认框说明列表范围，删除仅针对本次确认的任务记录。
+
+### 体验：顺畅切换审查、阅读和工作流
+
+- 审查本次改动后保留后续操作，可返回对应答复；阅读导航保留回底入口。
+- 正文下统一组织执行证据，工作流默认进入使用视图，模板可另行编辑。
+- 窄栏优先显示工作目录和权限；更新异常时可复制恢复命令。
+
+### 体验：精确定位并精简常用界面
+
+- 清空任务仅删除确认时列出的记录；下一步的改动入口定位到本次任务。
+- 交付状态与验证结果并排展示；执行证据按需展开。
+- 窄栏让出空间给目录和权限状态；便携更新正常时默认折叠技术详情。
+
+### 体验：整理对话流的交付与回看
+
+- 将交付放在执行核对和历史确认之前，用细分隔线收拢产物与查阅资料。
+- 将中断提示和保存位置合并到原答复内，保留对已保存过程的定位。
+- 提高执行过程中 AI 进度说明的文字对比度，用浅底色和细侧线区分说明和工具记录。
+
+### 功能：关于页显示本地更新状态
+
+- 显示当前构建摘要、便携同步恢复状态和程序备份位置，并提示可用的恢复命令。不联网检查或执行更新。
+
+### 功能：项目工作流与任务诊断
+
+- 在项目对话中选择、编辑和保存常用工作流。运行前可核对工作目录、验证命令和交付格式。
+- 任务详情集中显示停下的原因、重试记录、恢复操作和诊断包入口。
+- 发布验收覆盖只读成果、同会话任务定位、重启续跑和按任务撤销。
 
 ### 功能：整理任务交付与对话定位
 
@@ -891,6 +927,91 @@ verifications: [{ verifier, toolCallId, evidence, at, projectId, sessionId }]
 另：`electron/core/codex-mcp-protocol.cjs` 里那份同名 `pipeName` 早就做了归一化，注释还记着 2026-10-17 踩过同一个坑 —— 说明这个坑在 MCP 那条通道修过，浏览器扩展这条当时漏了（硬约束 9：同一判据两处真相）。
 
 验证：内核自检 **7370 项 0 失败**；实测连上装机版管道 `\\.\pipe\harbor-ext-d99a100c3146` 并收到主进程回帧；重新安装宿主后包装器为 `set HARBOR_DATA_ROOT=E:\Harbor\data`（无尾分隔符）。
+
+### 改进：五个审批出口的「要不要问」收成一处
+
+病：同一个动作在不同入口表现不同 —— 想看明白「关一个标签页会不会被问」，得同时读三个文件
+（`registry.cjs` 的 `MUTATING_TOOLS` + `index.cjs` 的只读档 + `edge-tabs.cjs` 的 ask 档）。
+
+根因是这个问题在**五个地方各判各的**：`index.cjs`（写文件）、`risk-gate.cjs`（命令风险）、
+`permission.cjs`（路径越界）、`mcp-gate.cjs`（外部进程）、`edge-tabs.cjs`（关标签）。
+每处单独看都没错，合起来就没人能一次装进脑子 —— 2026-09-29 那次「选了完全访问还被弹框」的
+真机事故就是这么来的（`risk-gate.cjs` 文件头留着记录）。
+
+- 新增 `electron/core/tools/approval-matrix.cjs`：只答「要不要问」，五个出口都调它。
+  「拒绝怎么办」「记住策略」「等级判定」**一个字没搬** —— 那三件事各出口本来就不同，抽出来会丢语义。
+- 五处调用点改为查表：`index.cjs` · `risk-gate.cjs` · `permission.cjs` · `mcp-gate.cjs` · `edge-tabs.cjs`。
+- `scripts/selftest/groups/129-action-permission.mjs` 新增 24 项，钉死「每种 kind × 每个权限档」的结果。
+
+⚠️ 搬运时踩到两个坑，都值得记：
+
+**坑一 · 归一化改掉了行为。** 第一版把 `tierOf` 写成「非只读、非完全访问一律当需要确认」，
+看着更保守，**实际改了行为** —— `index.cjs` 的原判据是严格 `=== 'ask'`，权限缺失时是**不问**，
+归一化之后变成**问**，于是「重操作本该被拦下」那条自检立刻报红。
+关键事实：**五个出口对「缺省」的解读本来就不一样**（write / risk / browser 缺省不问，path / mcp 缺省问），
+这是既成事实，不是笔误。所以 `tierOf` 只取值、不归一化 —— 矩阵的职责是**如实记录差异**，不是抹平它。
+
+**坑二 · 字面量联合类型挡住 `includes`。** `Object.values(KIND)` 会被推断成
+`"path" | "mcp" | "write" | "risk" | "browser-action"`，于是 `knownKind()` 里的
+`.includes(String(kind))` 过不了 checkJs —— `tsc -p tsconfig.kernel.json` 报
+`TS2345: Argument of type 'string' is not assignable to parameter of type '...'`。
+这类问题 `node --check`、eslint、单测**全都看不见**，只有 `npm run typecheck:kernel` 能挡。
+修法是给 `KNOWN_KINDS` 显式标 `@type {readonly string[]}` —— 那里问的是「登记过没有」，
+入参本来就该是任意字符串。
+
+验证：内核自检 **7759 项 0 失败**（改前 7735 项，新增的 24 项即本条的用例）；
+`npm run typecheck:kernel` 与基线一致（142 条，未涨）；
+`node scripts/lint-kernel.mjs` 522 个 `.cjs` 无未定义标识符；`tsc --noEmit` 0 错误；
+`vitest` 295 个测试文件 / 2687 个测试全过；`vite build` 成功。
+行为未变：五处判据逐条对照原有表达式（矩阵文件头有对照表），未新增任何通道、字段或依赖。
+
+### 修复：审批记录页把「系统替你放行」显示成「你点了允许」
+
+病：两分钟内你批准过同一类操作之后，后面同类操作不再弹框（这是有意的，见
+`approval.cjs` 里 `GRANT_WINDOW_MS` 那段）。但这些「**没问你**」的记录写进台账之后，
+审批记录页读不到那个标记，一律显示成「允许」—— 同一行字，两种完全不同的含义：
+一个是你点的，一个是系统替你点的。
+
+- `electron/core/tools/approval.cjs` 的 `list()`：透出 `auto`（老记录没有这个字段 → false）。
+  这个字段一直由 `record()` 写在台账里，只是读口一直没取它 —— 数据齐了，差一步。
+- `electron/handlers/safety.cjs`：永久授权那一支补 `auto: false`（用户主动给的，不是窗口内沿用的）。
+- `src/components/settings/security/ApprovalHistory.tsx`：状态列在 `auto` 时显示「未询问」，
+  悬停给出解释「两分钟内你已经批准过同一类操作，系统沿用了那次批准」。
+  ★ 这一支必须排在 `approved` **之前**判 —— 自动放行的 `approved` 同样是 true，顺序错了就还是「允许」。
+
+### 修复：审批记录页漏出英文 `browser-action`
+
+病：关标签页那条出口用的 `kind` 是 `'browser-action'`，但界面的中文名表里只有
+write / mcp / risk / path 四个，于是那一行直接把英文原文摆给了用户。
+
+- `ApprovalHistory.tsx` 的 `KIND_LABEL` 补 `'browser-action': '关标签页'`，
+  并注明这张表**必须覆盖内核用到的全部 kind** —— 漏一个就是一行英文。
+
+验证：内核自检 **7764 项 0 失败**（新增 4 项，其中 `auto=true` 那条走的是**真实路径**：
+第一次真弹窗、第二次同类落在窗口内不问人，再回读台账）；`tsc --noEmit` 0 错误；
+`typecheck:kernel` 与基线一致（142 条，未涨）；`vitest` 295 个测试文件 / 2687 个测试全过；
+`vite build` 成功；`check:format` / `line-limit` / `lint-kernel` 全过。
+顺带更新了一处**既有的形状断言**（`64-approval-center.mjs` 钉「每行正好七项」，现在是八项）——
+那条断言正是为抓这类改动而写的，它红了说明它管用。
+
+### 修复：生产依赖的 1 个 high 漏洞清零
+
+`npm audit` 报 `dompurify` 1 个 high（SAFE_FOR_TEMPLATES 可被嵌套 `<form>` 重组绕过），
+另带 2 个 low。`npm audit fix` 之后 `dompurify` 3.4.17 → **3.5.1**，
+`mermaid` 内嵌的 `katex` 0.16.47 → **0.18.10** —— `critical/high/moderate` 全部归零。
+
+- 顶层 `katex@0.19.0` 本来就不在受影响范围（漏洞是 `0.11.0 – 0.18.1`）；中招的是 **`mermaid` 带进来的那份**。
+- **实际可达性**：漏洞要求启用 `SAFE_FOR_TEMPLATES: true`，而 Harbor 源码里**这个选项一次都没出现**，
+  且 `MermaidBlock.tsx` 用 `securityLevel: 'strict'` —— 所以真实风险一直很低。修它主要是为了让
+  `npm run verify` 的 `security` 一项能绿（此前它让整条发布链卡在第一步）。
+- `package.json` 的依赖声明**一个字没改**（只变了版本号），全部变化都在 `package-lock.json` 里。
+
+验证：`security` 84 项 **100% 通过、0 漏洞**（改前 SEC-077 红）；`vitest` 295 文件 / 2687 测试全过；
+内核自检 7764 项 0 失败；`tsc --noEmit` 0 错误；`vite build` 成功。
+
+⚠️ 顺带记一个**运维坑**：`npm audit fix --omit=dev` 会让 npm 按生产模式**重装** `node_modules`，
+把 devDependencies 一起清掉（本次删了 282 个包，`typescript` / `vite` / `vitest` / `eslint` / `electron` 全没了）。
+正确的收尾是紧接一句不带 `--omit` 的 `npm install`。以后跑这个命令要记得补回来。
 
 ## [1.36.0-beta.2] — 2026-11-11
 
@@ -10337,7 +10458,7 @@ target）」把**局部事实**（CDP 点不到浏览器 UI）错误推广成了
   它把版本号变成了**提交计数器** —— CHANGELOG 攒到 234 个版本段、一天发过 16 个 beta，
   其中 `beta.4` … `beta.10` 七版连 tag 都没建。现在拦的是「**改了代码必须写 CHANGELOG**」，
   版本号回到**发布事件**的频率。检查实现：`scripts/check-rules/checks-changelog.mjs`
-  （原 `checks-version.mjs`）；自检 54 组同步放行 `## [未发布]`。
+  （原 `checks-version.mjs`）；自检 54 组同步放行 `## [1.36.0-beta.3] — 2026-12-06`。
 - **发布漏 tag 补两道闸。** 新增 `npm run check:release`（当前版本的 tag 本地 + 远端是否到位，
   缺了退出码 1）；`release:upload` 缺本地 tag 就停（`--tag` 才代建）。
 

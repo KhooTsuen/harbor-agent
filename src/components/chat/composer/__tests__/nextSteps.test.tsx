@@ -25,6 +25,7 @@ import { useAppStore } from '@/stores/useAppStore'
 import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { NextSteps } from '../NextSteps'
+import { clearTaskChangesTarget, getTaskChangesTarget } from '@/lib/taskDeliveryNavigation'
 
 let container: HTMLDivElement
 let root: Root
@@ -72,6 +73,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearTaskChangesTarget()
   act(() => root.unmount())
   container.remove()
   useThreadStore.setState({ sendMessage: useThreadStore.getInitialState?.().sendMessage })
@@ -80,30 +82,30 @@ afterEach(() => {
 describe('AG-034 / 卡片按上下文给入口', () => {
   it('改了文件、没跑测试：头一句 + 四个入口', () => {
     show({ files: 2 })
-    expect(container.textContent).toContain('修改完成，测试尚未运行。')
+    expect(container.textContent).not.toContain('修改完成，测试尚未运行。')
     expect(labels().some((t) => t?.startsWith('运行测试'))).toBe(true)
-    expect(labels().some((t) => t?.startsWith('查看 Diff'))).toBe(true)
+    expect(labels().some((t) => t?.startsWith('查看本次改动'))).toBe(true)
     expect(labels().some((t) => t?.startsWith('提交修改'))).toBe(true)
     expect(labels().some((t) => t?.startsWith('继续优化'))).toBe(true)
   })
 
   it('★ 测试过了 → 头一句说通过、给「查看测试结果」、不再劝跑测试', () => {
     show({ files: 2, tests: 'passed' })
-    expect(container.textContent).toContain('修改完成，测试通过。')
+    expect(container.textContent).not.toContain('修改完成，测试通过。')
     expect(labels().some((t) => t?.startsWith('查看测试结果'))).toBe(true)
     expect(labels().some((t) => t?.startsWith('运行测试'))).toBe(false)
   })
 
   it('★ 测试没过 → 头一句说没过、不给「提交修改」', () => {
     show({ files: 2, tests: 'failed' })
-    expect(container.textContent).toContain('测试没有通过。')
+    expect(container.textContent).not.toContain('测试没有通过。')
     expect(labels().some((t) => t?.startsWith('定位失败原因'))).toBe(true)
     expect(labels().some((t) => t?.startsWith('提交修改'))).toBe(false)
   })
 
   it('没改文件 → 不提 diff / 测试 / 提交', () => {
     show()
-    expect(labels().some((t) => t?.startsWith('查看 Diff'))).toBe(false)
+    expect(button('查看本次改动')).toBeUndefined()
     expect(labels().some((t) => t?.startsWith('提交修改'))).toBe(false)
   })
 })
@@ -117,12 +119,22 @@ describe('AG-034 / 点下去发生什么', () => {
     expect(useUIStore.getState().nextSteps).toBeNull()
   })
 
-  it('★ 点「查看 Diff」= 只切右栏，不发消息', () => {
-    show({ files: 1 })
-    act(() => button('查看 Diff')?.click())
+  it('查看本次改动只定位刚完成的任务，不发消息', () => {
+    show({ files: 1, taskId: 'task_first' })
+    show({ files: 1, taskId: 'task_second' })
+    act(() => button('查看本次改动')?.click())
+    expect(getTaskChangesTarget()).toEqual({
+      taskId: 'task_second',
+      sessionId: useAppStore.getState().activeThreadId,
+    })
     expect(h.sent.length).toBe(0)
     expect(useUIStore.getState().activeRightTab).toBe('diff')
-    expect(useUIStore.getState().nextSteps).toBeNull()
+    expect(button('运行测试')).toBeDefined()
+  })
+
+  it('老记录无任务标识时，不误开最近改动', () => {
+    show({ files: 1, taskId: '' })
+    expect(button('查看本次改动')).toBeUndefined()
   })
 
   it('★ 点「提交修改」发的是「先给我看，我确认后再提交」', () => {
@@ -162,7 +174,7 @@ describe('AG-034 / 点下去发生什么', () => {
     expect(container.textContent).toContain('OK：结构完整')
     /* 第二轮跑完，卡片换成新一轮的结果 */
     show({ tests: 'failed', testCommand: 'python tests.py', testSummary: 'FAIL：少了安装一节' })
-    expect(container.textContent).toContain('测试没有通过。')
+    expect(button('定位失败原因')).toBeDefined()
     expect(container.textContent).not.toContain('OK：结构完整')
     expect(container.textContent).not.toContain('FAIL：少了安装一节')
   })

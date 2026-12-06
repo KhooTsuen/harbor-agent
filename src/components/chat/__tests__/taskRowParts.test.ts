@@ -1,5 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { rowStatusSummary, rowStepPrefix } from '../TaskRowParts'
+import type { TaskRecord } from '@/types/task'
+import { rowStatusSummary, rowStepPrefix, stoppedReasonOf } from '../TaskRowParts'
+
+const reason = (fields: Pick<TaskRecord, 'status'> & Partial<TaskRecord>) =>
+  stoppedReasonOf({ errors: [], steps: [], ...fields } as TaskRecord)
+
+describe('任务详情 / 停下原因', () => {
+  it.each([
+    ['user', '执行应用户请求暂停。'],
+    ['interrupted', '上次执行被中断。'],
+    ['turn_limit', '已达到连续执行轮数上限。'],
+    ['truncated', '输出被截断。'],
+    ['', '台账未记录本次暂停原因。'],
+  ])('根据台账原因 %s 解释暂停，不借用先前错误', (pauseReason, expected) => {
+    expect(reason({ status: 'paused', pauseReason, errors: [{ at: 1, message: '旧错误' }] })).toBe(
+      expected,
+    )
+  })
+
+  it.each([
+    [1, '台账未记录本次失败原因。'],
+    [3, '执行错误'],
+  ])('失败时按时间区分本次错误和之前的错误（%i）', (at, expected) => {
+    expect(reason({ status: 'failed', pausedAt: 2, errors: [{ at, message: '执行错误' }] })).toBe(
+      expected,
+    )
+  })
+})
 
 /* ══════════════════════════════════════════════════════════════
    任务行收起时的两行摘要（从 TaskRow 抽出来的纯函数）

@@ -20,6 +20,7 @@
 const EXPECTED_CHANNELS = [
   'app:quit',
   'app:selfTest',
+  'app:portableUpdateStatus',
   'app:showWindow',
   'approvals:list',
   'approvals:revoke',

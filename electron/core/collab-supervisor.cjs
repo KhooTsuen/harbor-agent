@@ -65,7 +65,7 @@ async function perform(original, root) {
     const prepared = await require('./collab-images.cjs').prepareRoles(
       input.images ?? [], input.roles, input.config, {
         allowNetwork: require('./user-constraints.cjs').allowsNetwork({
-          userText: input.goal, threadAllowNetwork: input.threadSettings?.allowNetwork,
+          userText: input.authorizationText ?? input.goal, threadAllowNetwork: input.threadSettings?.allowNetwork,
         }),
         signal: input.signal, emit: input.emit, question: input.goal,
       },

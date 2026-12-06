@@ -12,6 +12,12 @@ const log = require('../core/log.cjs')
 const { BRAND } = require('../core/config-defaults.cjs')
 
 function register({ ipcMain }) {
+  ipcMain.handle('app:portableUpdateStatus', () => {
+    const { app } = require('electron')
+    return require('../core/portable-update-status.cjs').portableUpdateStatus({
+      appDir: app.getAppPath(), execPath: process.execPath, packaged: app.isPackaged,
+    })
+  })
   /** 生成并放进剪贴板 */
   ipcMain.handle('diagnostics:copy', () => {
     try {

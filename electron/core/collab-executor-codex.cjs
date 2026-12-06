@@ -44,7 +44,7 @@ function executorPrompt(input) {
  *
  * @param {{ goal: string, plan: object, projectRoot: string, config: object, sessionId?: string,
  *           phaseKey?: string, provider?: object, imageAnalysis?: string,
- *           origin?: string, allowBuiltinBrowser?: boolean, threadSettings?: object,
+ *           origin?: string, allowBuiltinBrowser?: boolean, threadSettings?: object, authorizationText?: string,
  *           round?: number, previousResult?: object|string, feedback?: object|string,
  *           signal?: AbortSignal, confirm?: Function, emit?: Function,
  *           recallEvidence?: Function }} input
@@ -113,12 +113,12 @@ async function run(input) {
     permission: input.config.tools?.permission,
     threadSettings: input.threadSettings,
     allowWrite: constraints.allowsWrite({
-      userText: input.goal,
+      userText: input.authorizationText ?? input.goal,
       mode: 'pair',
       threadAllowWrite: input.threadSettings?.allowWrite,
     }),
     allowNetwork: constraints.allowsNetwork({
-      userText: input.goal,
+      userText: input.authorizationText ?? input.goal,
       threadAllowNetwork: input.threadSettings?.allowNetwork,
     }),
     signal: input.signal,

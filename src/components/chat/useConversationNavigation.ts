@@ -179,7 +179,15 @@ export function useConversationNavigation({
     [enterFree],
   )
 
+  const rememberReading = useCallback(() => {
+    if (!scroller.current) return
+    cancelMove.current()
+    setReturnTo(readingPosition(scroller.current))
+    enterFree()
+  }, [enterFree])
+
   return {
+    rememberReading,
     attachNavigation,
     navigate,
     hasNewContent,

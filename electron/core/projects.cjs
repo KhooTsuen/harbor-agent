@@ -36,6 +36,7 @@ const log = require('./log.cjs')
 const { writeAtomic } = require('./safe-write.cjs')
 /* 路径 / 命名规范（含 `dirIdFor`）拆在 project-paths.cjs —— 这里只管注册表语义 */
 const { dirIdFor, canon, nameOf, newProjectId } = require('./project-paths.cjs')
+const { normalizeWorkflows } = require('./project-workflows.cjs')
 
 const VERSION = 1
 const NAME_MAX = 60
@@ -113,14 +114,7 @@ function findByRoot(workdir) {
   return load().items.find((i) => canon(i.root) === target) ?? null
 }
 
-/* ── 写 ──────────────────────────────────────────────────── */
-
-/**
- * 自动登记项（跟着目录来的）。`ensureFor` / `ensureMigrated` 都要用。
- *
- * 抽成一个而不是各写一遍：字段少一个（比如漏了 `auto`）不会报错，
- * 只会在别处表现为「这条项目删不掉 / 名字被重置」，很难查。
- */
+/** 自动登记项；`ensureFor` 和 `ensureMigrated` 共用。 */
 function autoItem(dir, now) {
   return {
     id: dirIdFor(dir),
@@ -207,6 +201,11 @@ function update(id, patch = {}) {
   }
   for (const key of ['pinned', 'archived']) {
     if (typeof patch[key] === 'boolean') item[key] = patch[key]
+  }
+  if (patch.workflows !== undefined) {
+    const workflows = normalizeWorkflows(patch.workflows)
+    if (!workflows) return { ok: false, error: '工作流模板格式无效' }
+    item.workflows = { ...item.workflows, ...workflows }
   }
   item.updatedAt = Date.now()
   persist(data)

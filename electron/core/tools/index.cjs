@@ -20,6 +20,8 @@ const taskIntent = require('../task-intent.cjs') /* 意图/结果两段落盘，
 const { byName, isMcpTool, validateArgs, WRITE_TOOLS, MUTATING_TOOLS } = registry
 const { runWithPathPermission, auditCall, affectedFiles } = require('./permission.cjs')
 const gateDenied = require('../gate-denied.cjs')
+/* 五个出口共用的「要不要问」判据 —— 唯一真相源（见 approval-matrix.cjs 文件头） */
+const matrix = require('./approval-matrix.cjs')
 /* 原始事实（exitCode / timedOut / aborted）只搬不判 —— 见 tool-failure.cjs */
 const { factsOf } = require('../tool-failure.cjs')
 
@@ -189,7 +191,7 @@ async function execute(name, args, ctx = {}) {
 
   if (isWrite) {
     /* ask 档：确认；full 档：只读+低风险的 shell 不打扰，写文件也不打扰 */
-    const needAsk = ctx.permission === 'ask' && !riskApproved && approval !== true
+    const needAsk = matrix.shouldAsk(matrix.KIND.WRITE, ctx, { riskApproved, approval })
     if (needAsk) {
       if (typeof ctx.confirm !== 'function') {
         auditCall(ctx, { tool: name, args, startedAt, ok: false, error: '写操作没有可用的确认界面' })

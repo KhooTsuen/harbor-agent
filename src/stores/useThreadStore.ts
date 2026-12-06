@@ -25,7 +25,6 @@ import { stopGenerationWithFeedback } from './thread/stopGeneration'
 
 export interface ThreadState extends AttachmentSlice {
   input: string
-  /** 正在跑的对话 id（按对话记，后端每个请求独立，别的对话不拦） */
   sendingThreads: string[]
   suggestions: string[]
   setSuggestions: (threadId: string, list: string[]) => void
@@ -47,6 +46,7 @@ export interface ThreadState extends AttachmentSlice {
     targetThreadId?: string,
     attachments?: MessageAttachments,
     origin?: 'edge-sidepanel',
+    reason?: string,
   ) => void
   stopGeneration: () => void
   sendImmediately: () => Promise<boolean>
@@ -63,7 +63,6 @@ export interface ThreadState extends AttachmentSlice {
     versions: string[] | undefined,
     index: number,
   ) => void
-  /** 切到这条提问的第几条回答（回答下面的 ‹ n / N ›）—— 不重跑 */
   activateAnswer: (threadId: string, messageId: string, index: number) => void
   continueThread: () => void
 }
@@ -113,7 +112,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   setInput: (value) => set({ input: value.slice(0, MAX_INPUT_LENGTH) }),
   clearInput: () => set({ input: '' }),
 
-  sendMessage: (override, resumeTaskId, targetThreadId, attachments, origin) => {
+  sendMessage: (override, resumeTaskId, targetThreadId, attachments, origin, reason) => {
     const outgoing = prepareOutgoing({
       text: override ?? get().input,
       attachments,
@@ -128,7 +127,6 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
 
     if (!targetThreadId && tryHandleCommand(raw)) return
 
-    /* 指定目标不存在时不退回当前对话。 */
     let thread = targetThreadId
       ? app.threads.find((t) => t.id === targetThreadId)
       : getActiveThread(app)
@@ -190,7 +188,9 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
         )
         replaceDraftOwner(threadId, meta.id)
         useAppStore.getState().replaceThreadId(threadId, meta.id)
-        useThreadStore.getState().sendMessage(raw, resumeTaskId, meta.id, { images, files }, origin)
+        useThreadStore
+          .getState()
+          .sendMessage(raw, resumeTaskId, meta.id, { images, files }, origin, reason)
       })()
       return
     }
@@ -233,7 +233,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
 
     if (useRealBackend) {
       void runElectronTurn(threadId, raw, set, resumeTaskId ?? '', {
-        reason: resumeTaskId ? '点继续' : '用户发送',
+        reason: reason ?? (resumeTaskId ? '点继续' : '用户发送'),
         origin,
       })
     } else {

@@ -2,6 +2,20 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { appSelfTestPassed } from '../scripts/lib/run.mjs'
 
+export const focusComposer = `(() => {
+  const input = [...document.querySelectorAll('textarea')].find((element) => element.getClientRects().length && !element.disabled);
+  if (!input) return false;
+  input.focus();
+  return true;
+})()`
+
+export const button = (labels, selector = 'button', action = true) => `(() => {
+  const options = ${JSON.stringify(labels)};
+  const element = [...document.querySelectorAll(${JSON.stringify(selector)})].find(e => !e.disabled && e.getClientRects().length &&
+    [e.getAttribute('aria-label'), e.getAttribute('title'), e.textContent.trim()].some(x => options.includes(x)));
+  ${action ? 'element?.click();' : ''} return Boolean(element);
+})()`
+
 export function desktopIsolationArgs(proxy) {
   assert.ok(Number.isInteger(proxy) && proxy > 0 && proxy < 65536)
   return [

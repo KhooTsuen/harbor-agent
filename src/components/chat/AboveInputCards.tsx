@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useUIStore } from '@/stores/useUIStore'
+import { useAppStore } from '@/stores/useAppStore'
 import { pickAboveInput } from '@/lib/clarify'
 import { PermissionBar } from './PermissionBar'
 import { ClarifySlot } from './ClarifySlot'
@@ -28,6 +29,7 @@ export function AboveInputCards() {
   const { permission, clarify, permissionKey, clarifyKey, reply, dismiss, submit } =
     useInputCardReplies()
   const focusNonce = useUIStore((s) => s.cardFocusNonce)
+  const activeThreadId = useAppStore((s) => s.activeThreadId)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const winner = pickAboveInput({
     permission: permission?.kind === 'run-command',
@@ -58,6 +60,8 @@ export function AboveInputCards() {
         hidden={winner !== 'permission' || showReply}
         data-visible-card={winner === 'permission' && !showReply ? 'true' : undefined}
         data-flow-user-input={winner === 'permission' && !showReply ? 'true' : undefined}
+        data-flow-thread-id={permission?.threadId || activeThreadId}
+        data-flow-card-kind="permission"
         tabIndex={-1}
       >
         <PermissionBar key={permissionKey} request={permission} onSubmit={submit} />
@@ -66,6 +70,8 @@ export function AboveInputCards() {
         hidden={winner !== 'clarify' || showReply}
         data-visible-card={winner === 'clarify' && !showReply ? 'true' : undefined}
         data-flow-user-input={winner === 'clarify' && !showReply ? 'true' : undefined}
+        data-flow-thread-id={clarify?.threadId || activeThreadId}
+        data-flow-card-kind="clarify"
         tabIndex={-1}
       >
         <ClarifySlot key={clarifyKey} request={clarify} onSubmit={submit} />

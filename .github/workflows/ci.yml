@@ -74,7 +74,7 @@ jobs:
           node scripts/portable-candidate.mjs $built[0].FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "HARBOR_CI_CANDIDATE=$($built[0].FullName)" >> $env:GITHUB_ENV
-      - name: 成品自检及桌面冷恢复验收
+      - name: 成品自检、桌面冷恢复与任务交付回归
         run: node tools/acceptance-desktop.mjs "$env:HARBOR_CI_CANDIDATE"
       - name: 保留桌面验收证据
         if: always()

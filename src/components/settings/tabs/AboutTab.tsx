@@ -3,6 +3,7 @@ import { BRAND_NAME } from '@/constants'
 import { Button } from '@/components/ui/Button'
 import { useUIStore } from '@/stores/useUIStore'
 import { Row, SectionTitle } from '../parts'
+import { PortableUpdatePanel } from './PortableUpdatePanel'
 
 /* ══════════════════════════════════════════════════════════════
    设置 → 关于 Harbor
@@ -14,8 +15,8 @@ import { Row, SectionTitle } from '../parts'
      · 版本与环境   版本号 + 运行形态 + 一句话介绍，带「复制」按钮
      · 数据与许可   数据放哪、依赖许可清单
 
-   ★ 只放**真实存在**的信息。不显示构建号（渲染层拿不到，写了就是
-     硬编码的假值）、不显示「已是最新版本」（没有更新检查就别暗示有）。
+   ★ 构建信息由主进程读取本地清单。
+     更新状态不进行远程版本比较。
    ══════════════════════════════════════════════════════════════ */
 
 const DEPENDENCIES = [
@@ -63,6 +64,8 @@ export function AboutTab() {
           对话、记忆、配置全部存在本机文件夹里，不经过任何中转服务器。
         </p>
       </Row>
+
+      <PortableUpdatePanel />
 
       <SectionTitle hint="删掉整个文件夹就等于卸载">数据放在哪</SectionTitle>
 

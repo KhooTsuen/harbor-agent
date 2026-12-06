@@ -3,6 +3,50 @@ import type { TaskRecord } from '@/types/task'
 import type { TaskDiagnosis } from '@/types/safety'
 import { labelOf, statusOfTask } from '@/lib/statusLanguage'
 
+export function hasStoppedStep(status: TaskRecord['status']): boolean {
+  return status === 'paused' || status === 'waiting_user' || status === 'failed'
+}
+
+/** 只有失败出口才把任务错误写作当前故障；之后停过或执行过则属于历史。 */
+export function currentTaskError(task: TaskRecord): TaskRecord['errors'][number] | undefined {
+  const error = task.errors.at(-1)
+  if (
+    task.status === 'failed' &&
+    error?.message.trim() &&
+    error.at >= (task.pausedAt ?? 0) &&
+    error.at >= (task.steps.at(-1)?.at ?? 0)
+  ) {
+    return error
+  }
+}
+
+export function stoppedReasonOf(task: TaskRecord): string {
+  if (task.status === 'failed') {
+    return currentTaskError(task)?.message || '台账未记录本次失败原因。'
+  }
+  if (task.status === 'waiting_user') return '正在等待你的回复或确认。'
+  switch (task.pauseReason) {
+    case 'budget': {
+      const hit = task.budgetHit
+      return hit ? `已达到${hit.label}（${hit.used} / ${hit.limit}）` : '已达到执行预算上限。'
+    }
+    case 'loop':
+      return task.loopHit?.count
+        ? `检测到重复执行（${task.loopHit.count} 次同类调用）`
+        : '检测到重复执行。'
+    case 'interrupted':
+      return '上次执行被中断。'
+    case 'user':
+      return '执行应用户请求暂停。'
+    case 'turn_limit':
+      return '已达到连续执行轮数上限。'
+    case 'truncated':
+      return '输出被截断。'
+    default:
+      return task.pauseDetail?.trim() || '台账未记录本次暂停原因。'
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════
    任务行里那两块「说人话」的小东西
 

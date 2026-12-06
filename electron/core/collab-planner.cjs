@@ -41,7 +41,7 @@ async function runReadOnly(input) {
     /** @type {any} */
     const result = await require('./loop.cjs').run({
       goal: '监督执行：指导模型',
-      authorizationText: input.goal,
+      authorizationText: input.authorizationText ?? input.goal,
       history: [{
         role: 'user',
         content: require('./collab-images.cjs').contentWithImages(input.prompt, input.images),

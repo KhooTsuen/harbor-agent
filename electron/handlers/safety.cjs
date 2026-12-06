@@ -58,6 +58,7 @@ function permanentGrantRows() {
       at: Number(grant.grantedAt) || 0,
       approved: true,
       timedOut: false,
+      auto: false /* 用户主动给的永久授权，不是窗口内沿用的 */,
       scope: 'permanent',
       source: 'capability',
       revocable: true,

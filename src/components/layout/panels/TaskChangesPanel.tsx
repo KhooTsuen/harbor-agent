@@ -5,13 +5,16 @@ import {
   clearTaskChangesTarget,
   getTaskChangesTarget,
   subscribeTaskChanges,
+  requestTaskConversation,
   type TaskDeliveryTarget,
 } from '@/lib/taskDeliveryNavigation'
+import { useTaskConversationNavigation } from '@/components/chat/useTaskConversationNavigation'
 import type { ChangeSetDiff } from '@/types/safety-types'
 
 type Result = { target: TaskDeliveryTarget; title?: string; diff?: ChangeSetDiff; error?: string }
 
 export function TaskChangesPanel({ children }: { children: ReactNode }) {
+  useTaskConversationNavigation(true)
   const [target, setTarget] = useState(getTaskChangesTarget)
   const [result, setResult] = useState<Result>()
   useEffect(() => subscribeTaskChanges(setTarget), [])
@@ -58,10 +61,13 @@ export function TaskChangesPanel({ children }: { children: ReactNode }) {
   const visible = result?.target === target ? result : undefined
   return (
     <section aria-label="任务改动" className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-line-subtle px-3 py-2 text-2xs">
-        <span className="min-w-0 truncate">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line-subtle px-3 py-2 text-2xs">
+        <span className="min-w-0 flex-1 truncate" title={visible?.title}>
           任务改动{visible?.title ? ` · ${visible.title}` : ''}
         </span>
+        <Button size="sm" onClick={() => requestTaskConversation(target.taskId, target.sessionId)}>
+          回到对应答复
+        </Button>
         <Button
           size="sm"
           onClick={() => {
@@ -69,7 +75,7 @@ export function TaskChangesPanel({ children }: { children: ReactNode }) {
             setTarget(undefined)
           }}
         >
-          返回最近改动
+          切换到最近改动
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">

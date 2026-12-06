@@ -191,7 +191,7 @@ export function MessageRounds({
           <ThinkBlock text={round.reasoning} streaming={thinking} hideCount={streaming} />
         ) : null}
         {speech ? (
-          <div data-round-speech={item.index} className="mb-2 opacity-80">
+          <div data-round-speech={item.index} className="flow-process-speech">
             <Markdown text={round.content} />
           </div>
         ) : null}

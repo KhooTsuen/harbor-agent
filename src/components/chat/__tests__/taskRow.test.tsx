@@ -1,103 +1,14 @@
-import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { act } from 'react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-vi.mock('@/lib/safetyApi', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/safetyApi')>()
-  return {
-    ...actual,
-    taskDiagnose: async (id: string) => {
-      h.calls.push(id)
-      return {
-        title: '重构执行引擎',
-        status: 'failed',
-        conclusion: h.replies[0] ?? '上一轮出错了：供应商 401',
-        text: '任务：重构执行引擎',
-      }
-    },
-  }
-})
-import type { TaskRecord, TaskRecoveryItem } from '@/types/safety'
-import { TaskRow } from '../TaskRow'
+import { describe, expect, it } from 'vitest'
+import { button, setupTaskRow, task } from './taskRowFixture'
 
 const SRC = join(__dirname, '..', '..', '..')
 
-/* AG-035：「诊断」是**按需**拉的一份报告 —— 这里用假的桥替身，别的测试不受影响 */
-const h = vi.hoisted(() => ({ calls: [] as string[], replies: [] as string[] }))
-
-let container: HTMLDivElement
-let root: Root
-
-beforeEach(() => {
-  container = document.createElement('div')
-  document.body.appendChild(container)
-  root = createRoot(container)
-})
-
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
-
-function task(patch: Partial<TaskRecord> = {}): TaskRecord {
-  return {
-    id: 'task-1',
-    title: '重构执行引擎',
-    goal: '重构执行引擎',
-    status: 'paused',
-    mode: 'pair',
-    sessionId: 'session-1',
-    projectId: '',
-    workdir: 'E:/demo',
-    plan: ['[x] 分析', '[ ] 修改'],
-    steps: [],
-    checkpoints: [],
-    changedFiles: [],
-    commands: [],
-    changeSetId: '',
-    errors: [],
-    result: '',
-    createdAt: 1000,
-    updatedAt: 4000,
-    finishedAt: 0,
-    ...patch,
-  }
-}
-
-function draw(
-  record: TaskRecord,
-  handlers: { resume?: () => void; giveUp?: () => void; open?: () => void; del?: () => void } = {},
-  recovery?: TaskRecoveryItem,
-) {
-  function Harness() {
-    const [open, setOpen] = useState(false)
-    return (
-      <TaskRow
-        task={record}
-        recovery={recovery}
-        phases={[]}
-        now={9000}
-        open={open}
-        onSelect={() => setOpen(!open)}
-        busy={false}
-        onOpen={handlers.open ?? (() => {})}
-        onResume={handlers.resume ?? (() => {})}
-        onGiveUp={handlers.giveUp ?? (() => {})}
-        onDelete={handlers.del ?? (() => {})}
-      />
-    )
-  }
-  act(() => root.render(<Harness />))
-  return container
-}
-
-function button(el: HTMLElement, label: string): HTMLButtonElement | undefined {
-  return [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
-}
-
 describe('AG-028 / 任务行（真渲染）', () => {
+  const { draw } = setupTaskRow()
+
   it('★ 暂停的任务有「继续」，点下去真的回调', () => {
     let resumed = 0
     const el = draw(task({ status: 'paused' }), {
@@ -183,42 +94,6 @@ describe('AG-028 / 任务行（真渲染）', () => {
 
     const el2 = draw(task({ changedFiles: [{ path: 'a.ts', at: 1 }] }))
     expect(el2.textContent).toContain('改了 1 个文件')
-  })
-
-  it('★ 有失败时把「N 次失败」摆出来（异常要突出）', () => {
-    const el = draw(task({ status: 'failed', errors: [{ at: 1, message: '炸了' }] }))
-    expect(el.textContent).toContain('1 次失败')
-  })
-
-  it('★ 诊断是按需拉的 —— 不点就不请求（AG-030：不默认刷屏）', () => {
-    h.calls = []
-    const el = draw(task({ status: 'failed' }))
-    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
-    expect(h.calls.length).toBe(0)
-    expect(el.textContent).not.toContain('上一轮出错了')
-  })
-
-  it('★ 点「诊断」→ 拉报告、显示结论与全文；再点收起', async () => {
-    h.calls = []
-    h.replies = ['上一轮出错了：供应商 401']
-    const el = draw(task({ status: 'failed' }))
-    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="任务："]')?.click())
-
-    await act(async () => {
-      button(el, '诊断')?.click()
-    })
-    expect(h.calls).toEqual(['task-1'])
-    expect(el.textContent).toContain('上一轮出错了：供应商 401')
-    expect(el.textContent).toContain('任务：重构执行引擎')
-    /* 报告里那行元信息（模型/授权/检查点）也在 */
-    expect(el.textContent).toContain('模型')
-
-    await act(async () => {
-      button(el, '收起诊断')?.click()
-    })
-    expect(el.textContent).not.toContain('上一轮出错了')
-    /* 收起来之后不重新请求 —— 报告还在手上 */
-    expect(h.calls.length).toBe(1)
   })
 
   it('计划与时间线在任务展开后还要分别按需展开', () => {

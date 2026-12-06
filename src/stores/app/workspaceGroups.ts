@@ -98,6 +98,7 @@ export function projectFromRecord(record: ProjectRecord): Project {
     archived: Boolean(record.archived),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
+    workflows: record.workflows,
   }
 }
 

@@ -44,7 +44,8 @@ async function runCollaboration(input = {}) {
     const constraints = require('./user-constraints.cjs')
     require('./gate-denied.cjs').allow(input.sessionId)
     require('./user-grants.cjs').noteGrant(input.sessionId, {
-      granted: constraints.grantsWriteIn(input.goal), stopped: constraints.noWriteIn(input.goal),
+      granted: constraints.grantsWriteIn(input.authorizationText ?? input.goal),
+      stopped: constraints.noWriteIn(input.authorizationText ?? input.goal),
     })
     const limits = require('./collab-config.cjs').normalize(input.config?.collab)
 

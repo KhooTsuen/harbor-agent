@@ -124,6 +124,7 @@ export interface Project {
   archived: boolean
   createdAt: number
   updatedAt: number
+  workflows?: import('@/lib/projectWorkflows').ProjectWorkflows
 }
 
 /* ── 设置 ──────────────────────────────────────────────────── */

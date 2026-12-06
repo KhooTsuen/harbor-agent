@@ -3,6 +3,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TaskCenter } from '../TaskCenter'
 import { useSettingsStore } from '@/stores/useSettingsStore'
+import { useAppStore } from '@/stores/useAppStore'
+import { useUIStore } from '@/stores/useUIStore'
 
 /* ══════════════════════════════════════════════════════════════
    任务中心的「看哪些任务」开关
@@ -16,13 +18,15 @@ const h = vi.hoisted(() => ({
   calls: [] as Array<{ limit?: number; workdir?: string }>,
   /* 默认给一条任务：没有任务时组件只渲染空状态，标题栏那个开关就不存在了 */
   rows: true,
+  scopedFixture: false,
+  removed: [] as string[],
 }))
 
 const oneTask = () => ({
   id: 'task_test',
   title: '测试任务',
   goal: '测试',
-  status: 'completed' as const,
+  status: 'paused' as const,
   sessionId: 's1',
   workdir: 'E:/demo',
   plan: [],
@@ -45,9 +49,17 @@ vi.mock('@/lib/safetyApi', async (importOriginal) => {
     ...actual,
     taskList: async (options?: { limit?: number; workdir?: string }) => {
       h.calls.push(options ?? {})
+      if (h.scopedFixture) {
+        const tasks = [oneTask(), { ...oneTask(), id: 'task_other', workdir: 'E:/other' }]
+        return tasks.filter((task) => !options?.workdir || options.workdir === task.workdir)
+      }
       return h.rows ? [oneTask()] : []
     },
     taskRecovery: async () => [],
+    taskRemoveSafe: async (id: string) => {
+      h.removed.push(id)
+      return { ok: true, removed: 1, skipped: 0 }
+    },
   }
 })
 
@@ -58,6 +70,9 @@ beforeEach(() => {
   /* 这个 store 是持久化的，跑测试时会被上一条用例污染 —— 每次先摆正 */
   useSettingsStore.getState().updateSettings({ taskScope: 'project' })
   h.calls.length = 0
+  h.rows = true
+  h.scopedFixture = false
+  h.removed.length = 0
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -66,6 +81,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  useAppStore.getState().resetAll()
+  useUIStore.setState({ permission: null })
 })
 
 function findToggle(): HTMLButtonElement {
@@ -127,5 +144,58 @@ describe('任务中心 / 看哪些任务', () => {
       ;(btn as HTMLButtonElement).click()
     })
     expect(useSettingsStore.getState().settings.taskScope).toBe('all')
+  })
+
+  it('无活动项目路径时仍可清空当前可见分组，且只删确认的 ID', async () => {
+    h.scopedFixture = true
+    useAppStore.setState({ activeProjectId: '', projects: [] })
+    await mount()
+    expect(h.calls[0]?.workdir).toBe('')
+    expect(container.textContent).toContain('共 2 条')
+    const clear = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === '清空',
+    )
+    expect(clear).toBeDefined()
+    act(() => clear?.click())
+    const request = useUIStore.getState().permission
+    expect(request?.title).toContain('2 条')
+    expect(request?.description).toContain('当前列表（跨项目）')
+    await act(async () => request?.onConfirm?.())
+    expect(h.removed.sort()).toEqual(['task_other', 'task_test'])
+  })
+
+  it('确认后即使切到全部项目，也只删除原确认列表的记录', async () => {
+    h.scopedFixture = true
+    useAppStore.setState({
+      activeProjectId: 'p-demo',
+      projects: [
+        {
+          id: 'p-demo',
+          name: '示例项目',
+          path: 'E:/demo',
+          description: '',
+          branch: 'main',
+          icon: '',
+          color: '',
+          pinned: false,
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    })
+    await mount()
+    const clear = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === '清空',
+    )
+    expect(clear).toBeDefined()
+    act(() => clear?.click())
+    const request = useUIStore.getState().permission
+    expect(request?.description).toContain('示例项目')
+    expect(request?.title).toContain('1 条')
+    await act(async () => findToggle().click())
+    expect(container.textContent).toContain('共 2 条')
+    await act(async () => request?.onConfirm?.())
+    expect(h.removed).toEqual(['task_test'])
   })
 })

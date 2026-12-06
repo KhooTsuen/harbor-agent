@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowRight, X } from 'lucide-react'
 import { nextStepsFor, type NextStep } from '@/lib/nextSteps'
+import { requestTaskChanges } from '@/lib/taskDeliveryNavigation'
 import { useAppStore } from '@/stores/useAppStore'
 import { useThreadStore } from '@/stores/useThreadStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -25,7 +26,6 @@ import { useUIStore } from '@/stores/useUIStore'
 export function NextSteps() {
   const nextSteps = useUIStore((s) => s.nextSteps)
   const setNextSteps = useUIStore((s) => s.setNextSteps)
-  const setActiveRightTab = useUIStore((s) => s.setActiveRightTab)
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const sendMessage = useThreadStore((s) => s.sendMessage)
   /*
@@ -39,7 +39,8 @@ export function NextSteps() {
   if (!nextSteps || nextSteps.threadId !== activeThreadId) return null
 
   const { headline, steps } = nextStepsFor(nextSteps.outcome)
-  const { testCommand, testSummary } = nextSteps.outcome
+  const { taskId, testCommand, testSummary } = nextSteps.outcome
+  const { threadId } = nextSteps
   /* 按「哪一次任务」认，不是按命令认 —— 连着两轮跑同一条命令才分得开 */
   const resultKey = `${nextSteps.threadId}|${nextSteps.outcome.taskId || testCommand}`
   const showResult = shownFor === resultKey
@@ -50,30 +51,32 @@ export function NextSteps() {
       setShownFor(showResult ? null : resultKey)
       return
     }
-    setNextSteps(null)
     if (step.id === 'diff') {
       /* 纯导航：不碰文件、不跑命令 */
-      setActiveRightTab('diff')
+      requestTaskChanges(taskId, threadId)
       return
     }
+    setNextSteps(null)
     if (step.prompt) sendMessage(step.prompt)
   }
 
   return (
     <div aria-label="下一步" className="mb-2 flex flex-col gap-1.5 px-1">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="shrink-0 text-2xs text-fg-secondary">{headline}</span>
-        {steps.map((step) => (
-          <button
-            key={step.id}
-            type="button"
-            onClick={() => run(step)}
-            className="flex items-center gap-1 rounded-pill border border-line-hairline bg-bg-raised/50 px-2.5 py-1 text-2xs text-fg-secondary transition-colors duration-fast hover:bg-bg-hover hover:text-fg-primary"
-          >
-            {step.label}
-            {step.prompt ? <ArrowRight size={11} className="shrink-0" /> : null}
-          </button>
-        ))}
+        {!taskId ? <span className="text-2xs text-fg-secondary">{headline}</span> : null}
+        {steps
+          .filter((step) => step.id !== 'diff' || nextSteps.outcome.taskId)
+          .map((step) => (
+            <button
+              key={step.id}
+              type="button"
+              onClick={() => run(step)}
+              className="flex items-center gap-1 rounded-pill border border-line-hairline bg-bg-raised/50 px-2.5 py-1 text-2xs text-fg-secondary transition-colors duration-fast hover:bg-bg-hover hover:text-fg-primary"
+            >
+              {step.id === 'diff' ? '查看本次改动' : step.label}
+              {step.prompt ? <ArrowRight size={11} className="shrink-0" /> : null}
+            </button>
+          ))}
         <button
           type="button"
           onClick={() => setNextSteps(null)}

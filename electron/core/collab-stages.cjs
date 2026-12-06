@@ -8,7 +8,7 @@ function common(input, role, root, emit, phase, round = 0) {
     ...input, emit, projectRoot: root, cwd: root, workdir: root,
     recallEvidence: phase === 'plan' ? undefined : emit.recallEvidence,
     model: role.model, providerId: role.providerId,
-    authorizationText: input.goal,
+    authorizationText: input.authorizationText ?? input.goal,
     threadSettings: input.threadSettings ?? {},
     attribution: { kind: 'new', reason: 'collaboration-stage' },
     traceId: `${input.phaseKey}-${phase}-${round}`,

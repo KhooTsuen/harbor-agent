@@ -62,6 +62,7 @@ export interface WorkbenchBridge
     ExtBridge,
     IoBridge {
   selfTest: () => Promise<SelfTestReport>
+  portableUpdateStatus?: () => Promise<import('./portableUpdate').PortableUpdateStatus>
   quitApp: () => Promise<void>
   showWindow: () => Promise<{ ok: boolean }>
   setTitleBar: (colors: { color: string; symbolColor: string }) => Promise<{ ok: boolean }>

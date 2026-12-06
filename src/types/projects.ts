@@ -1,4 +1,5 @@
 import type { ProjectRecord } from '@/lib/schemas'
+import type { ProjectWorkflows } from '@/lib/projectWorkflows'
 
 /* ══════════════════════════════════════════════════════════════
    项目（一等实体）在渲染层的类型
@@ -32,6 +33,7 @@ export interface ProjectSaveInput {
   color?: string
   pinned?: boolean
   archived?: boolean
+  workflows?: ProjectWorkflows
 }
 
 /** 内核写入类接口的统一回执 */

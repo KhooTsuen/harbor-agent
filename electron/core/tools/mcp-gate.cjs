@@ -49,6 +49,8 @@
  */
 
 const approvals = require('./approval.cjs')
+/* 五个出口共用的「要不要问」判据 —— 唯一真相源（见 approval-matrix.cjs 文件头） */
+const matrix = require('./approval-matrix.cjs')
 
 /**
  * MCP 工具能力未知时的统一说明。**只在这里写一次**，三条拒绝文案共用。
@@ -149,12 +151,15 @@ async function check({ name, args, ctx = {}, startedAt, audit }) {
   }
 
   /* ④ 只读档：老 MCP 分支唯一的一条判据，位置与文案都保持不变 */
-  if (ctx.permission === 'readonly') {
+  if (matrix.tierOf(ctx) === matrix.TIER.READONLY) {
     return deny(REASONS.readonly, TEXTS.readonly())
   }
 
-  /* ⑤ 完全访问档 = 不问（用户在设置里选的，界面上写着「不给任何确认」） */
-  if (ctx.permission === 'full') return { approval: null }
+  /*
+   * ⑤ 「要不要问」的判据在 `approval-matrix.cjs`（`KIND.MCP` = 「只读/完全访问之外都问」）。
+   *    只读档已在上一步拒掉，所以走到这里仍为假的**只剩完全访问档** —— 不问，直接放行。
+   */
+  if (!matrix.shouldAsk(matrix.KIND.MCP, ctx)) return { approval: null }
 
   /*
    * ⑥ 其余档位（`ask`，以及缺省 —— 缺省在老代码里也是「要问」）一律先问人。

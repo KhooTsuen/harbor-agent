@@ -42,15 +42,18 @@ function TaskDeliveryDetails({ taskId, sessionId }: { taskId: string; sessionId:
   const files = task?.changedFiles.length ?? 0
   return (
     <>
-      <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs">
+      <dl className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
         <div>
-          <dt className="text-2xs text-fg-tertiary">任务状态</dt>
+          <dt className="sr-only">任务状态</dt>
           <dd style={{ color: colorOf(status) }}>
             {task ? labelOf(status) : record === undefined ? '正在读取…' : '任务记录不可用'}
           </dd>
         </div>
-        <div>
-          <dt className="text-2xs text-fg-tertiary">验证</dt>
+        <div className="flex items-baseline gap-2">
+          <span aria-hidden="true" className="text-fg-tertiary">
+            ·
+          </span>
+          <dt className="sr-only">验证</dt>
           <dd
             title={outcome?.testCommand || undefined}
             style={{ color: colorOf(outcome?.tests === 'failed' ? 'failed' : 'neutral') }}
@@ -92,7 +95,7 @@ export function TaskDeliveryCard({
     <section
       id={`flow-delivery-${messageId}`}
       aria-label="交付"
-      className="mt-3 flex flex-col gap-2 rounded-base border border-line-subtle bg-bg-raised/40 px-3 py-2.5"
+      className="mt-3 flex flex-col gap-2 border-t border-line-hairline pt-2.5"
     >
       <h3 className="text-xs font-medium text-fg-primary">交付</h3>
       {taskId ? (

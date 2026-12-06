@@ -8,6 +8,7 @@ import { CodeBlock } from './CodeBlock'
 import { DiffViewer } from './DiffViewer'
 import { AssistantActions } from './message/AssistantActions'
 import { ReplyNotes } from './message/ReplyNotes'
+import { FlowAcceptance } from './message/FlowAcceptance'
 import { AnswerVersions } from './message/AnswerVersions'
 import { ClarifyCard } from './ClarifyCard'
 import { MessageRounds } from './message/MessageRounds'
@@ -18,8 +19,7 @@ import { SystemMessage } from './SystemMessage'
 import { UserMessage } from './message/UserMessage'
 import { IngestedNote } from './message/IngestedNote'
 import { AnswerSurface } from './message/AnswerSurface'
-import { MessageDeliverables } from './message/MessageDeliverables'
-import { MessageInputReplies } from './message/MessageInputReplies'
+import { MessageDeliverables, MessageSources } from './message/MessageDeliverables'
 import { CollaborationCard } from './message/CollaborationCard'
 import { modelFailureHint } from '@/lib/modelFailureHint'
 import { useUIStore } from '@/stores/useUIStore'
@@ -118,20 +118,6 @@ export function MessageItem({ message, showActions = true, fork, index }: Messag
             报错本身当然要留：红底块样式一个字没改，下面接着排发生过的东西。
           */}
           <AnswerSurface message={message}>
-            {/*
-                AG-053 批③：这一轮开工前问过什么（只读卡）。
-                放最上面 —— 它发生在那轮所有动作**之前**，顺序上就该在最前。
-                老记录没这个字段 → 什么都不渲染，和以前一字不差。
-
-                ★ 2026-10-03：**等这一轮写完再显示**（`!isStreaming`）。
-                  它记在「这一轮的助手消息」上，而回话是**流式中途**落的 ——
-                  以前它立刻出现在正文最上面：用户刚把卡答掉，原地又冒出一张
-                  长得挺像的卡，读起来就是「答完卡还在」。
-                  （真机复现过：交互卡确实收了、工具那行也不再显示「正在询问」，
-                    但只读卡立刻出现；主进程日志 `回话 … ok=true`。）
-                  它在语义上本来就是「回看时看这儿」，留到轮末不损失任何东西。
-              */}
-            <MessageInputReplies message={message} />
             <CollaborationCard message={message} />
             {message.clarify && !isStreaming && !message.inputReplies?.length ? (
               <ClarifyCard
@@ -191,7 +177,7 @@ export function MessageItem({ message, showActions = true, fork, index }: Messag
                 不说的话用户会以为「模型就写了这么多」，而后面其实还有。
               */}
             {/* 「这条没写完」的两种情形（起因不同、处置不同）—— 拆分件见 message/ReplyNotes.tsx */}
-            <ReplyNotes interrupted={message.interrupted} truncated={message.truncated} />
+            <ReplyNotes message={message} />
 
             {message.codeBlocks?.map((block) => (
               <CodeBlock key={block.id} block={block} className="mt-3" />
@@ -209,6 +195,11 @@ export function MessageItem({ message, showActions = true, fork, index }: Messag
               message={message}
               taskId={!isStreaming && message.verdict !== 'chat' ? message.execTaskId : undefined}
             />
+            {!isStreaming ? (
+              <FlowAcceptance message={message} streaming={false} active={false} motion={false} />
+            ) : (
+              <MessageSources message={message} />
+            )}
 
             {/*
                 这条提问有好几版回答时，回答下面也常显 ‹ n / N ›（切换不重跑）。

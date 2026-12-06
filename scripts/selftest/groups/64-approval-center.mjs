@@ -78,11 +78,17 @@ export async function run() {
     names.join(' | '),
   )
   check(
-    '每行字段正好七项',
+    '每行字段正好八项',
     JSON.stringify(Object.keys(rows[0] ?? {}).sort()) ===
-      JSON.stringify(['approved', 'at', 'kind', 'name', 'requestId', 'scope', 'timedOut']),
+      JSON.stringify(['approved', 'at', 'auto', 'kind', 'name', 'requestId', 'scope', 'timedOut']),
     JSON.stringify(Object.keys(rows[0] ?? {})),
   )
+  /*
+   * `auto`（2026-12-06 补）：这次**没问人**、沿用了两分钟窗口内的一次同类批准。
+   * 这一组用的都是 `path` 类，而 `path` 不进 `REMEMBERED`（每个路径风险不同），
+   * 所以每一次都是真问的 —— auto 必须为 false。
+   */
+  check('auto 是布尔，且 path 类每次真问 → false', rows[0]?.auto === false)
   check('requestId 在（界面/日志靠它对上同一条）', String(rows[0]?.requestId).startsWith('approve_'))
   check('at 是时间戳', typeof rows[0]?.at === 'number' && rows[0].at > 0)
   check('approved 是布尔', rows[0]?.approved === true)

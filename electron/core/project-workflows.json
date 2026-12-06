@@ -1,0 +1,8 @@
+{
+  "runReason": "项目工作流",
+  "reviewReason": "项目工作流：只读评审",
+  "goalPrefix": "项目工作流任务：\n",
+  "templatePrefix": "\n\n【项目模板】\n",
+  "kinds": ["review", "verify", "organize"],
+  "limits": { "name": 60, "instructions": 4000, "verification": 1000, "delivery": 1000 }
+}

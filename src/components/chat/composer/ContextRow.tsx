@@ -15,6 +15,7 @@ import { useAppStore } from '@/stores/useAppStore'
 import { useConfigStore } from '@/stores/useConfigStore'
 import { adviseCompact, DEFAULT_AUTO_RATIO, modelWindowOf } from '@/stores/thread/compact'
 import { knownTotalsOf } from '@/types/usage'
+import './composer-context.css'
 
 /** 圈圈直径 / 描边（px）—— 2xs 的字号旁边，再大就抢眼了 */
 const RING = 6
@@ -222,7 +223,7 @@ export function ComposerContextRow({
   settings?: ThreadSettings
 }) {
   return (
-    <div className="mt-1.5 flex items-center gap-x-3 px-1 text-2xs text-fg-tertiary">
+    <div className="composer-context mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-2xs text-fg-tertiary">
       {/* 工作目录只在这一处显示（右栏和状态栏都不再重复） */}
       <span className="flex min-w-0 flex-1 items-center gap-1" title={`工作目录：${threadWorkdir}`}>
         <span aria-hidden="true" className="shrink-0">
@@ -232,16 +233,15 @@ export function ComposerContextRow({
         {status ? <span className="ml-1 shrink-0 text-warning">· {status}</span> : null}
       </span>
 
-      <span className="flex shrink-0 items-center gap-1.5">
+      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <ContextGauge />
         {settings?.allowNetwork === false ? <span>不联网</span> : null}
         {settings?.allowTools === false ? <span>禁工具</span> : null}
         {settings?.allowWrite === false ? <span>只读</span> : null}
         {settings?.useMemory === false ? <span>无记忆</span> : null}
-        <AtSign size={11} />
-        提文件
-        <Slash size={11} className="ml-1" />
-        命令
+        <span className="composer-context-hints flex items-center gap-1.5">
+          <AtSign size={11} /> 提文件 <Slash size={11} className="ml-1" /> 命令
+        </span>
       </span>
     </div>
   )

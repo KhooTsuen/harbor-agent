@@ -35,6 +35,14 @@ export interface ApprovalEntry {
   at: number
   approved: boolean
   timedOut: boolean
+  /**
+   * true = 这次**没有问你**，沿用了两分钟内的一次同类批准（内核 `approval.cjs` 的
+   * `GRANT_WINDOW_MS` 窗口）。老记录没有这个字段 → false。
+   *
+   * ★ 这一格最容易被误读成「我点了允许」：`approved` 同样是 true，
+   *   但人是没被问过的。所以界面上它换一个词（「未询问」），别混进「允许」里。
+   */
+  auto: boolean
   scope: ApprovalScope
   source: 'task' | 'capability'
   revocable: boolean
@@ -52,11 +60,21 @@ const SCOPE_LABEL: Record<ApprovalScope, string> = {
   permanent: '永久',
 }
 
+/**
+ * 审批类型的中文名。
+ *
+ * ★ 必须覆盖内核 `approvals.ask({ kind })` 用到的**全部** kind，
+ *   否则 `:KIND_LABEL[entry.kind] ?? entry.kind` 会把英文 key 直接摆到用户面前。
+ *   当前五个：`write` / `risk` / `path` / `mcp` / `browser-action`
+ *   （`browser-action` 是 2026-12-06 补的 —— 在那之前关标签页那一行显示的是
+ *   原文 `browser-action`，因为它一直落不进这张表）。
+ */
 const KIND_LABEL: Record<string, string> = {
   write: '写文件',
   mcp: 'MCP 工具',
   risk: '高危命令',
   path: '路径授权',
+  'browser-action': '关标签页',
 }
 
 export function ApprovalHistory({
@@ -120,7 +138,11 @@ export function ApprovalHistory({
               >
                 {entry.name || '—'}
               </span>
-              <span className="shrink-0 text-2xs" style={{ color: statusColor(entry) }}>
+              <span
+                className="shrink-0 text-2xs"
+                style={{ color: statusColor(entry) }}
+                title={statusHint(entry)}
+              >
                 {statusLabel(entry)}
               </span>
               <span className="w-12 shrink-0 text-right text-2xs text-fg-tertiary">
@@ -147,16 +169,32 @@ export function ApprovalHistory({
   )
 }
 
-/** 这次批准最后是个什么结果（超时和「用户点了拒绝」要分得开） */
+/**
+ * 这次批准最后是个什么结果。
+ *
+ * `auto` 必须排在 `approved` 前面判 —— 自动放行的记录 `approved` 也是 true，
+ * 直接读 `approved` 就会把它显示成「允许」，而那一次用户**根本没被问**。
+ * 这两个词对用户的含义差得很远：「允许」是我点的，「未询问」是系统替我点的。
+ */
 function statusLabel(entry: ApprovalEntry): string {
   if (entry.timedOut) return '超时（按拒绝处理）'
+  if (entry.auto) return '未询问'
   return entry.approved ? '允许' : '拒绝'
 }
 
+/** 悬停说明 —— 「未询问」这三个字不说清就是新的误解 */
+function statusHint(entry: ApprovalEntry): string | undefined {
+  if (!entry.auto) return undefined
+  return '这次没有弹框：两分钟内你已经批准过同一类操作，系统沿用了那次批准'
+}
+
 function statusColor(entry: ApprovalEntry): string | undefined {
+  /* 自动放行不报警（它没失败），靠文字区分，不靠颜色 */
+  if (entry.auto) return undefined
   return entry.approved && !entry.timedOut ? undefined : colorOf('warning')
 }
 
+/** grants → 审批中心的行（只在聚合通道拿不到东西时用） */
 /** grants → 审批中心的行（只在聚合通道拿不到东西时用） */
 function permanentRows(grants: CapabilityGrant[]): ApprovalEntry[] {
   return grants
@@ -168,6 +206,8 @@ function permanentRows(grants: CapabilityGrant[]): ApprovalEntry[] {
       at: grant.grantedAt,
       approved: true,
       timedOut: false,
+      /* 永久授权是用户在设置里主动给的，不是窗口内沿用的 */
+      auto: false,
       scope: 'permanent',
       source: 'capability',
       revocable: true,
